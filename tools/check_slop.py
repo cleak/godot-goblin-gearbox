@@ -85,7 +85,6 @@ ALLOWLIST = "tools/ci/slop_allowlist.txt"
 DOCS_PAGE = "docs/slop.md"
 PROJECT = "project.godot"
 CODE_SUFFIXES = (".gd", ".tscn", ".tres", ".csv", ".po")
-ENTRY_SUFFIXES = (*CODE_SUFFIXES, ".godot")
 NOT_GAME = ("addons/", "tools/")
 RULES = ("emoji", "filler", "leak", "palette", "mark")
 
@@ -145,6 +144,8 @@ SELECTOR_BASES: tuple[Span, ...] = (
     (0x2300, 0x23FF),  # technical symbols; an emoji among them still fails on its own
     (0x2934, 0x2935),
     (0x2B05, 0x2B07),
+    (0x1F000, 0x1F02B),  # mahjong tiles; U+1F004 is an emoji alone and with the selector
+    (0x1F1E6, 0x1F1FF),  # flag letters
 )
 
 
@@ -569,12 +570,16 @@ def load_allowlist(path: Path) -> list[tuple[str, str, str]]:
             raise ValueError(f"{path.name}: the mark rule cannot be listed: {raw!r}")
         if rule not in RULES:
             raise ValueError(f"{path.name}: unknown rule {rule!r}: {raw!r}")
-        entries.append((name.replace("\\", "/"), rule, reason))
+        key = name.replace("\\", "/")
+        while key.startswith("./"):
+            key = key[2:]
+        entries.append((key, rule, reason))
     return entries
 
 
 def _covers(key: str, rel: str) -> bool:
-    """Whether allowlist `key` names `rel`, in any letter case, as entry_files finds it."""
+    """Whether allowlist `key` names `rel`, a finding's path, in any letter case: the one
+    rule both for what an entry hides and for whether it is stale."""
     key, rel = key.lower(), rel.lower()
     return rel == key or (key.endswith("/") and rel.startswith(key))
 
@@ -639,11 +644,7 @@ def run(config: kit_config.KitConfig, paths: list[str]) -> Result | None:
     stale: list[tuple[str, str]] = []
     if not paths:
         for key, rule, _ in allowlist:
-            covered = {
-                gate_support.relative(path, config)
-                for path in gate_support.entry_files(key, config, ENTRY_SUFFIXES)
-            }
-            if not any(f.rule == rule and f.path in covered for f in findings):
+            if not any(f.rule == rule and _covers(key, f.path) for f in findings):
                 stale.append((key, rule))
     findings = [
         f
@@ -690,7 +691,7 @@ def main(argv: list[str] | None = None, root: Path | None = None) -> int:
                 raise ValueError(f"--root is not a folder: {root}")
         config = kit_config.load(root)
         result = run(config, args.paths)
-    except ValueError as error:
+    except (OSError, ValueError) as error:  # OSError: an allowlist that cannot be read
         print(error, file=sys.stderr)
         return 2
     if result is None:

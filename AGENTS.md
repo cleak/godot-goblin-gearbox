@@ -66,7 +66,7 @@ Ships with the kit; the owner updates it from there. A project rule goes in Proj
    you changed anything: report it, fix it only if asked.
 2. Read nearby code and tests. Changing an enum, signal, saved field or action: find every user.
 3. Test first. Bug: write the failing test and watch it fail.
-4. Narrowest check first. Player-visible: runtime loop, then the `docs/slop.md` review. Then Done.
+4. Narrowest check first. Player-visible: the runtime loop. Then the `docs/slop.md` review, Done.
 
 ## Commands
 

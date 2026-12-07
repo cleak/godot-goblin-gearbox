@@ -11,13 +11,12 @@
   The slop review does the rest: a fresh, read-only subagent reads the diff, the captures and
   the gate's output against the page, and each finding is settled by a fix or by naming its
   answer. Exceptions to the gate: a `# slop-ok: <reason>` mark, or a `path | rule | reason`
-  line in the owner's `slop_allowlist.txt` under `tools/ci/`. `entry_files` in
-  `tools/ci/gate_support.py` takes a tuple of suffixes. The `new_game.ps1` examples name the
+  line in the owner's `slop_allowlist.txt` under `tools/ci/`. The `new_game.ps1` examples name the
   game `<Title>`: the gate fails a window title of `My Game`. `.claude/settings.json`
   pre-approves the gate.
 - **AGENTS.md.** Quality says the rule above in five lines and names `docs/slop.md`. The Kit
-  part runs the slop review before Done on a player-visible change, so a project with its own
-  Project part hears of it.
+  part runs the slop review before Done, after the runtime loop on a player-visible change, so
+  a project with its own Project part hears of it.
 - **Feel and critique.** `docs/feel.md`: a cue answers an event, a state or a choice written
   down for this game, and is sized by its weight; UI is still at rest. `docs/critique.md`: the
   visual critic's slop pass; decoration is no fix for dull; new marks are read.

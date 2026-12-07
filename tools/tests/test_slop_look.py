@@ -138,11 +138,29 @@ def test_palette_ignores_comments_strings_and_other_files() -> None:
             "var s: String = 'Color(0.184314, 0.207843, 0.258824)'",
             "var d: Color = Color8(47, 53, 66)",
             'var e: Color = Color("2f354")',
+            "var help: String = 'Color(\"2f3542\")'",
+            "var tip: String = \"use Color.html('#2f3542') here\"",
         ]
     )
     assert _hits(text) == []
+    # A real call after a string on the same line is still read.
+    assert _hits("var s := 'x'; var c := Color(\"2f3542\")\n") == [1]
     assert look.palette('Color("2f3542")', ".gdshader") == []
     assert look.palette("vec3(0.184314, 0.207843, 0.258824)", ".gdshader") == []
+
+
+def test_palette_resource_text_and_comments_are_not_colours() -> None:
+    scene = "\n".join(
+        [
+            "[gd_scene format=3]",
+            "; Color(0.184314, 0.207843, 0.258824, 1)",
+            '[node name="Help" type="Label"]',
+            'text = "Color(0.184314, 0.207843, 0.258824, 1)',
+            'and \\"PackedColorArray(0.184314, 0.207843, 0.258824, 1)\\""',
+            "modulate = Color(0.184314, 0.207843, 0.258824, 1)",
+        ]
+    )
+    assert _hits(scene, ".tscn") == [6]
 
 
 def test_palette_is_off_the_round_grid() -> None:

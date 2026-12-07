@@ -58,7 +58,7 @@ architecture   pass         0.5  architecture: ok
 typed-ternary  pass         0.1  typed ternaries: ok (22 files)
 wall-clock     pass         0.1  wall clock: ok (2 test scripts, 22 scripts in all)
 slop           pass         0.4  slop: ok (7 files, 0 marks)
-agents-md      pass         0.1  agents-md: ok (AGENTS.md: 158 lines, 8,619 bytes)
+agents-md      pass         0.1  agents-md: ok (AGENTS.md: 158 lines, 8,618 bytes)
 tests          pass         3.5  Tests: PASSED. 15 test cases | 0 errors | 0 failures | 0 flaky | 0 skipped | 0 orphans
 
 check: PASSED: 14 passed, 0 failed, 2 skipped in 16.7s
@@ -80,7 +80,7 @@ typecheck      FAIL         4.6  exit 1: Type-check FAILED: 1 file(s) violate th
 
 | | |
 |---|---|
-| **One check** | `tools/check.ps1`: format and lint, the engine's strict type check, uid, scene and shader lint, load every resource, instantiate every scene, test lint, a layering check, a check for generic text, template colours and narrating comments, gdUnit4. Last line `check: PASSED` or `check: FAILED`; a non-zero exit on any failure. |
+| **One check** | `tools/check.ps1`: format and lint, the engine's strict type check, uid, scene and shader lint, load every resource, instantiate every scene, test lint, a layering check, a check for emoji, generic text and template colours, gdUnit4. Last line `check: PASSED` or `check: FAILED`; a non-zero exit on any failure. |
 | **Eyes and hands** | The `DevTools` autoload and `tools/devtools.py`: screenshot, scene tree, node state, performance, input, sequences with asserts, your own commands. Plain files and a CLI: no server to run. |
 | **Fast tests** | `tools/test_shards.py`: gdUnit4 in parallel processes, by default only the suites your diff can affect. A machine-wide slot pool lets several agents share one machine. |
 | **Strict GDScript** | Untyped declarations, unsafe access, integer division, shadowing and unused code are errors, in the editor and from `tools/typecheck.ps1`. |

@@ -69,31 +69,17 @@ def allowed(relative_path: str, allowlist: dict[str, str]) -> bool:
     )
 
 
-def entry_files(
-    key: str, config: kit_config.KitConfig, suffix: str | tuple[str, ...] = ".gd"
-) -> list[Path]:
+def entry_files(key: str, config: kit_config.KitConfig, suffix: str = ".gd") -> list[Path]:
     """The existing files one allowlist entry covers. `b.GD` is a script on every system,
-    as it is to the scan (tools/kit_config.py): the suffix is matched without letter case.
-
-    `suffix` is one suffix or a tuple of them. A folder entry gives the files under it
-    with any of them. A file entry is returned whatever its suffix when `suffix` is a
-    str; with a tuple, only when its suffix is one of them."""
+    as it is to the scan (tools/kit_config.py): the suffix is matched without letter case."""
     target = config.root / key
-    suffixes = (suffix,) if isinstance(suffix, str) else suffix
     if key.endswith("/"):
         if not target.is_dir():
             return []
-        found: set[Path] = set()
-        for one in suffixes:
-            found.update(target.rglob(f"*{one}", case_sensitive=False))
         # is_file(): a link whose target is gone lists like a file but cannot be read.
+        found = target.rglob(f"*{suffix}", case_sensitive=False)
         return sorted(path for path in found if path.is_file())
-    if not target.is_file():
-        return []
-    if isinstance(suffix, str):
-        return [target]
-    wanted = {one.lower() for one in suffixes}
-    return [target] if target.suffix.lower() in wanted else []
+    return [target] if target.is_file() else []
 
 
 def ensure_gdignore(folder: Path) -> None:

@@ -14,7 +14,6 @@ TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(TOOLS / "ci"))
 import check_slop as chk  # noqa: E402
-import gate_support  # noqa: E402
 import kit_config  # noqa: E402
 
 ALLOWLIST = "tools/ci/slop_allowlist.txt"
@@ -93,7 +92,13 @@ def test_emoji_flags_pictographs_and_passes_symbols_a_game_draws_with_text() -> 
     for symbol in passing:
         assert _rules(f"Suit {symbol}") == [], f"U+{ord(symbol[0]):04X}"
     # An emoji picker types a suit or a check mark with U+FE0F after it.
-    for symbol in ("\u2665\ufe0f", "\u2714\ufe0f", "\u2192\ufe0f"):
+    for symbol in (
+        "\u2665\ufe0f",
+        "\u2714\ufe0f",
+        "\u2192\ufe0f",
+        "\U0001f004\ufe0f",
+        "\U0001f1eb\ufe0f",
+    ):
         assert _rules(f"Suit {symbol}") == [], f"U+{ord(symbol[0]):04X}"
     rule, message = chk.shown_text(f"{ROCKET} Go", whole=False)[0]
     assert (rule, message.split(".")[0]) == ("emoji", "U+1F680 in player text")
@@ -495,24 +500,33 @@ def test_no_file_bad_path_slashes_and_root(tmp_path: Path, capsys) -> None:
     assert "--root is not a folder" in capsys.readouterr().err
 
 
-def test_entry_files_takes_a_tuple_of_suffixes(tmp_path: Path) -> None:
-    root = _project(
-        tmp_path,
-        {"ui/a.gd": "", "ui/b.TSCN": "", "ui/deep/c.po": "", "ui/d.txt": "", "ui/e.png": ""},
+def test_an_allowlist_path_with_a_leading_dot_slash_hides_and_goes_stale(
+    tmp_path: Path, capsys
+) -> None:
+    files = {
+        "ui/menu.tscn": _scene("Label"),
+        ALLOWLIST: ".\\ui/menu.tscn | filler | the editor preview shows it\n",
+    }
+    root = _project(tmp_path, files)
+    assert _run(root, capsys) == (0, ["slop: ok (1 files, 0 marks)"])
+    _project(root, {"ui/menu.tscn": _scene("Leech")})
+    code, out = _run(root, capsys)
+    assert code == 1
+    assert out[0] == (
+        f"{ALLOWLIST}: stale entry (no filler finding left), remove it: ui/menu.tscn | filler"
     )
-    config = kit_config.load(root)
-    root = config.root
-    found = gate_support.entry_files("ui/", config, (".gd", ".tscn", ".po"))
-    assert [path.relative_to(root).as_posix() for path in found] == [
-        "ui/a.gd",
-        "ui/b.TSCN",
-        "ui/deep/c.po",
-    ]
-    assert gate_support.entry_files("ui/b.TSCN", config, (".gd", ".tscn")) == [root / "ui/b.TSCN"]
-    assert gate_support.entry_files("ui/d.txt", config, (".gd", ".tscn")) == []
-    # One suffix as a str keeps the old rule: a named file whatever its suffix.
-    assert gate_support.entry_files("ui/d.txt", config) == [root / "ui/d.txt"]
-    assert gate_support.entry_files("ui/", config) == [root / "ui/a.gd"]
+
+
+def test_an_allowlist_that_cannot_be_read_is_exit_2(tmp_path: Path, capsys, monkeypatch) -> None:
+    root = _project(tmp_path, {"scripts/a.gd": CLEAN, ALLOWLIST: "scripts/ | filler | why\n"})
+
+    def locked(path: Path) -> list[tuple[str, str, str]]:
+        raise PermissionError(f"{path.name}: in use by another process")
+
+    monkeypatch.setattr(chk, "load_allowlist", locked)
+    assert chk.main([], root=root) == 2
+    err = capsys.readouterr().err
+    assert err == "slop_allowlist.txt: in use by another process\n"
 
 
 def test_a_mark_on_the_line_of_a_multi_line_string_covers_it(tmp_path: Path, capsys) -> None:
@@ -525,9 +539,7 @@ def test_a_mark_on_the_line_of_a_multi_line_string_covers_it(tmp_path: Path, cap
 
 
 def test_the_allowlist_matches_a_path_in_any_letter_case(tmp_path: Path, capsys) -> None:
-    root = _project(tmp_path, {"scenes/menu.tscn": _scene("Label")})
-    if not (root / "SCENES").is_dir():
-        pytest.skip("this file system tells Scenes/ from scenes/: the entry names no folder")
+    """On every file system: one rule hides a finding and keeps its entry from going stale."""
     files = {
         "scenes/menu.tscn": _scene("Label"),
         ALLOWLIST: "Scenes/ | filler | the editor preview shows it\n",

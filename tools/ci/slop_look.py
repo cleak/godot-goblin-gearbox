@@ -6,7 +6,8 @@ Nothing here prints, reads a file or exits: the caller hands in text and gets ba
   (`TEMPLATE_PALETTES`), within 1 per channel. In a .gd: hex strings in `Color("...")`,
   `Color.html("...")` and `Color.from_string("...", ...)`, and `Color(r, g, b[, a])`
   whose first three arguments are number literals in 0..1. In a .tscn or .tres:
-  `Color(r, g, b, a)` and each group of four in `PackedColorArray(...)`. A number colour
+  `Color(r, g, b, a)` and each group of four in `PackedColorArray(...)`. Text is not a
+  colour: a call inside a string literal or a comment is skipped. A number colour
   whose three channels all sit on a 0.05 grid is never flagged: it is a round value
   someone typed. Alpha is ignored. Not seen: `Color8`, named constants (`Color.RED`),
   colours built at run time, shader `vec3` and `vec4`, themes stored as other types,
@@ -60,6 +61,8 @@ GD_NUMERIC = re.compile(rf"\bColor\s*\(\s*({NUM})\s*,\s*({NUM})\s*,\s*({NUM})\s*
 RES_COLOR = re.compile(rf"\bColor\(\s*({NUM})\s*,\s*({NUM})\s*,\s*({NUM})\s*,\s*{NUM}\s*\)")
 RES_PACKED = re.compile(r"\bPackedColorArray\(([^)]*)\)")
 NUMBER = re.compile(NUM)
+# A .tscn or .tres string (it may span lines; `&"..."` and `^"..."` too) or `;` comment.
+RES_TEXT = re.compile(r'"(?:\\.|[^"\\])*"|(?m:^[ \t]*;[^\n]*)')
 
 
 # -- lexing ---------------------------------------------------------------------------
@@ -173,7 +176,14 @@ def _gd_colours(text: str) -> list[tuple[int, tuple[int, int, int] | None]]:
     out: list[tuple[int, tuple[int, int, int] | None]] = []
     with_strings = _header_view(text)
     lines = Lines(with_strings)
+    # Only one-line strings are left in this view. A call that starts inside one is text,
+    # as in 'Color("2f3542")': it is not a colour.
+    strings = [match.span() for match in LEXEME.finditer(with_strings)]
+    starts = [start for start, _ in strings]
     for match in GD_HEX.finditer(with_strings):
+        before = bisect.bisect_right(starts, match.start()) - 1
+        if before >= 0 and match.start() < strings[before][1]:
+            continue
         out.append((lines.at(match.start()), _hex_rgb(match.group(2))))
     code = _code_view(text)
     lines = Lines(code)
@@ -184,6 +194,8 @@ def _gd_colours(text: str) -> list[tuple[int, tuple[int, int, int] | None]]:
 
 def _resource_colours(text: str) -> list[tuple[int, tuple[int, int, int] | None]]:
     out: list[tuple[int, tuple[int, int, int] | None]] = []
+    # Strings and comments blanked, newlines kept: a Label's text "Color(0.18, ...)" is text.
+    text = RES_TEXT.sub(lambda match: '""' + "\n" * match.group(0).count("\n"), text)
     lines = Lines(text)
     for match in RES_COLOR.finditer(text):
         out.append((lines.at(match.start()), _number_rgb(match.groups())))
