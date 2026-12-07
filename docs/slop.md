@@ -101,8 +101,9 @@ player sees or reads, and on any change that adds text, a colour, a cue, a comme
 
 1. Start a fresh, read-only reviewer: a subagent, not the author, whose reasons would anchor
    it. Give it this page; the whole change: `git diff <base>` (the commit the task started
-   from: committed, staged and unstaged edits) and each new file `git status --short` lists
-   as `??`; the captures the runtime loop saved; and the gate's output.
+   from: committed, staged and unstaged edits) and each new file that
+   `git status --short --untracked-files=all` lists as `??` (without the flag a new folder is
+   one line); the captures the runtime loop saved; and the gate's output.
 2. It reads every line the diff adds:
    - each string that can reach the screen, one built in code too (Text the player reads);
    - each colour, tween, particle, shader, light, sound and effect (The rule, Motion, Look);
