@@ -474,6 +474,7 @@ DOC_PAGES = [
     "docs/gotchas.md",
     "docs/platforms.md",
     "docs/provenance.md",
+    "docs/slop.md",
     "docs/tools.md",
     "addons/agent_devtools/README.md",
     "tools/visual_diff/README.md",

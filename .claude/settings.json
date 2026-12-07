@@ -32,6 +32,7 @@
       "Bash(uv run python tools/check_architecture.py)",
       "Bash(uv run python tools/check_typed_ternaries.py *)",
       "Bash(uv run python tools/check_test_wallclock.py *)",
+      "Bash(uv run python tools/check_slop.py *)",
       "PowerShell(pwsh ./tools/check.ps1 *)",
       "PowerShell(./tools/check.ps1 *)",
       "PowerShell(pwsh ./tools/doctor.ps1 *)",
@@ -68,7 +69,8 @@
       "PowerShell(uv run python tools/check_agents_md.py *)",
       "PowerShell(uv run python tools/check_architecture.py)",
       "PowerShell(uv run python tools/check_typed_ternaries.py *)",
-      "PowerShell(uv run python tools/check_test_wallclock.py *)"
+      "PowerShell(uv run python tools/check_test_wallclock.py *)",
+      "PowerShell(uv run python tools/check_slop.py *)"
     ]
   }
 }

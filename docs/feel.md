@@ -3,15 +3,23 @@
 For anything the player sees or hears move: the twelve principles of animation (Thomas and
 Johnston, *The Illusion of Life*), and juice.
 
-Two rules for every player-visible change:
+Three rules for every player-visible change:
 
 1. Apply the twelve principles wherever they apply: characters, props, camera, UI, effects.
 2. Add juice, in code first: springs, curves, particles and sound before hand-keyed animation.
+3. Every cue answers an event (or the player's input), a state the player must notice now (low
+   health, time running out, whose turn it is), or a choice written down for this game (its
+   fiction or reference). Name it; a cue with no answer is cut: [slop.md](slop.md).
 
 ## Limits
 
 - Feel is presentation. It reads game state and never writes it: with every effect off, the
   rules, the saves and the tests give the same result.
+- Its size follows the event's weight. Shake, hit-stop and a full-screen flash are for the
+  rarest, heaviest events; a common event gets a small, local cue. One loud thing per moment.
+- UI at rest is still. A Control moves for a focus, value or panel change, briefly; it loops
+  only while a process is in flight, one input is awaited, or a state the player must notice
+  now holds.
 - It never blocks input for more than about 0.12 s.
 - It uses its own random numbers, never the seeded generator the rules use.
 - Every intensity has a scale the player can lower: motion, flash, shake. At 0 the cue that
@@ -23,16 +31,16 @@ Two rules for every player-visible change:
 
 | Principle | In a game |
 |---|---|
-| Squash and stretch | Scale about the feet, volume kept: x and z take `1 / sqrt(y)`. Hops, landings, hits, UI pops |
+| Squash and stretch | Scale about the feet, volume kept: x and z take `1 / sqrt(y)`. Hops, landings, hits, UI pops on a focus or value change |
 | Anticipation | A wind-up before every attack, jump, throw and heavy swing. On an enemy it is also fairness: the player can read what is coming |
 | Staging | One clear read per moment: light, silhouette or a highlight on what matters; quiet the rest |
 | Straight ahead and pose to pose | Key poses are authored; springs and noise add life on top |
 | Follow through and overlapping action | Damped springs on whatever hangs or trails: cloth, tails, hair, lanterns, weapons |
 | Slow in and slow out | No linear tween for motion. Ease curves and springs |
 | Arcs | Jumps, thrown things, drops, projectiles and pop-up numbers travel on arcs |
-| Secondary action | Breathing, blinks, a glance at a threat, drifting dust, a flickering flame |
+| Secondary action | Breathing, blinks, a glance at a threat, drifting dust, a flickering flame: on things in the world, not on the HUD or a menu, each answering a choice written down for this game (its fiction or reference) |
 | Timing | Heavy is slow, light is snappy. Durations are data, tuned per thing |
-| Exaggeration | Push hits, kills and rare rewards past realistic |
+| Exaggeration | Push hits, kills and rare rewards past realistic; the common stays small |
 | Solid drawing | One light direction and one sense of volume across every view of a thing |
 | Appeal | A silhouette that reads at the game's real zoom; one accent that carries personality |
 
@@ -52,7 +60,7 @@ Tune each one in play. They are where to begin, not a standard.
 | Drop and pickup | Fall on an arc, bounce, squash; fly to the player on a curve |
 | Alert mark | Scale 0 to 1.3 to 1 with a small wobble |
 | Something placed or built | A snap on a spring, a squash on landing, a puff, a thud |
-| Sound | Every beat has one. Vary its pitch by 5 to 10 percent |
+| Sound | Every beat has one, as loud as the beat is heavy: UI quieter than game events. Vary its pitch by 5 to 10 percent |
 
 ## In Godot
 
@@ -121,7 +129,11 @@ One screenshot holds one frame, and motion is several. A sequence takes the beat
 
 - [ ] Which principles apply here, and is each one present?
 - [ ] Anticipation before, follow-through after?
-- [ ] A response to every impact: flash, stop, shake, particles, sound?
+- [ ] Every impact answered, the response sized to its weight, the biggest kept for the rarest
+  event?
+- [ ] Every moving, flashing or glowing thing names what it answers: an event (or the player's
+  input), a state the player must notice now, or a choice written down for this game (its
+  fiction or reference); nothing on the HUD moves at rest? ([slop.md](slop.md))
 - [ ] Every intensity behind a scale, and the game readable with the scales at 0?
 - [ ] Presentation only: state, saves and other players untouched?
 - [ ] The beats captured, opened and described?

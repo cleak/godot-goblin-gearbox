@@ -37,12 +37,11 @@ A sample game: light three lamps on a 7x5 grid. It exists to exercise the tools:
 
 ## Quality (default)
 
-- Whatever the player sees move gets the twelve principles of animation and juice:
-  `docs/feel.md`. Feel never changes game state, and the player can turn it down.
-- Nothing ships as a placeholder; dull or generic is a defect. Asked to judge the game:
-  `docs/critique.md`.
-- Models, textures, sound, a look that is off: `docs/assets.md`. Each asset's source goes in
-  `docs/provenance.md`.
+- What moves, glows, takes a colour or says something answers an event, a state the player
+  must notice now, or a choice written down for this game. Generic is a defect: `docs/slop.md`.
+- Motion gets the twelve principles and juice: `docs/feel.md`. It never changes game state,
+  and the player can turn it down. No placeholder ships. Judging the game: `docs/critique.md`.
+- Assets and a look that is off: `docs/assets.md`; each source in `docs/provenance.md`.
 
 ## Git (default)
 
@@ -67,7 +66,7 @@ Ships with the kit; the owner updates it from there. A project rule goes in Proj
    you changed anything: report it, fix it only if asked.
 2. Read nearby code and tests. Changing an enum, signal, saved field or action: find every user.
 3. Test first. Bug: write the failing test and watch it fail.
-4. Iterate on the narrowest check. Player-visible: the runtime loop. Then Done.
+4. Narrowest check first. Player-visible: runtime loop, then the `docs/slop.md` review. Then Done.
 
 ## Commands
 

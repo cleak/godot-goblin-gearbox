@@ -11,6 +11,8 @@ made and reviewed, and how to fix a look that is off.
   after the checks below and after the owner has looked at it.
 - Never run a generated script, shader or shell line unread.
 - A grey box is fine on a branch and a defect in a release.
+- Adapted before it ships: this game's palette, scale, line weight and light. One style per
+  game; provenance records the change.
 - Give each budget a number in `AGENTS.md` (triangles, texture size, voices) and a test that
   counts it.
 
@@ -60,6 +62,10 @@ To close:
 
 ## A look that is off
 
+- A look anyone could have made: a template palette, the engine's default theme and font, a
+  gradient or glass backdrop, a stock indie look (cosy pastel on cream, neon synthwave, CRT
+  with a pixel font). Each choice needs a reason from this game's subject or reference:
+  [slop.md](slop.md).
 - Split it first: colour only, normals only, light only. See which one carries the fault.
 - List the ingredients that give the unwanted read: materials, the light model, proportions,
   outlines, the shapes of effects. Change those at the source.

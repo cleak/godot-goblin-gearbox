@@ -44,26 +44,27 @@ with its asserts and take a screenshot. The first:
 ```text
 Gate           Result   Seconds  Detail
 ----           ------   -------  ------
-ascii          pass         0.6  ASCII guard: CLEAN (16 PowerShell script(s))
-gdlint         pass         2.7  GDScript lint + format: CLEAN
-typecheck      pass         5.0  Type-check: CLEAN (22 of 22 files)
+ascii          pass         0.5  ASCII guard: CLEAN (16 PowerShell script(s))
+gdlint         pass         2.8  GDScript lint + format: CLEAN
+typecheck      pass         4.5  Type-check: CLEAN (22 of 22 files)
 project-lint   pass         0.4  LINT_PROJECT_OK errors=0 warnings=0
 shader-lint    skipped        -  no .gdshader files
-validate-all   pass         0.8  VALIDATE_ALL_OK loaded=21
-scenes         pass         0.3  DevTools: Scenes valid: 1 checked, 0 errors, 0 warnings
-test-lint      pass         0.6  Test lint: CLEAN (2 file(s))
+validate-all   pass         0.9  VALIDATE_ALL_OK loaded=21
+scenes         pass         0.4  DevTools: Scenes valid: 1 checked, 0 errors, 0 warnings
+test-lint      pass         0.8  Test lint: CLEAN (2 file(s))
 ruff           pass         0.1  All checks passed!
 pytest         skipped        -  tools/tests not present
-architecture   pass         0.2  architecture: ok
+architecture   pass         0.5  architecture: ok
 typed-ternary  pass         0.1  typed ternaries: ok (22 files)
 wall-clock     pass         0.1  wall clock: ok (2 test scripts, 22 scripts in all)
-agents-md      pass         0.1  agents-md: ok (AGENTS.md: 159 lines, 8,519 bytes)
+slop           pass         0.4  slop: ok (7 files, 0 marks)
+agents-md      pass         0.1  agents-md: ok (AGENTS.md: 158 lines, 8,619 bytes)
 tests          pass         3.5  Tests: PASSED. 15 test cases | 0 errors | 0 failures | 0 flaky | 0 skipped | 0 orphans
 
-check: PASSED: 13 passed, 0 failed, 2 skipped in 15.1s
+check: PASSED: 14 passed, 0 failed, 2 skipped in 16.7s
 ```
 
-That is a new game. The kit's own tests, more than 1,300 for its tools and its addon, add
+That is a new game. The kit's own tests, about 1,300 for its tools and its addon, add
 about three and a half minutes while they are in the project.
 
 A failure names the file, the line and the reason:
@@ -79,12 +80,12 @@ typecheck      FAIL         4.6  exit 1: Type-check FAILED: 1 file(s) violate th
 
 | | |
 |---|---|
-| **One check** | `tools/check.ps1`: format and lint, the engine's strict type check, uid, scene and shader lint, load every resource, instantiate every scene, test lint, a layering check, gdUnit4. Last line `check: PASSED` or `check: FAILED`; a non-zero exit on any failure. |
+| **One check** | `tools/check.ps1`: format and lint, the engine's strict type check, uid, scene and shader lint, load every resource, instantiate every scene, test lint, a layering check, a check for generic text, template colours and narrating comments, gdUnit4. Last line `check: PASSED` or `check: FAILED`; a non-zero exit on any failure. |
 | **Eyes and hands** | The `DevTools` autoload and `tools/devtools.py`: screenshot, scene tree, node state, performance, input, sequences with asserts, your own commands. Plain files and a CLI: no server to run. |
 | **Fast tests** | `tools/test_shards.py`: gdUnit4 in parallel processes, by default only the suites your diff can affect. A machine-wide slot pool lets several agents share one machine. |
 | **Strict GDScript** | Untyped declarations, unsafe access, integer division, shadowing and unused code are errors, in the editor and from `tools/typecheck.ps1`. |
 | **Agent instructions** | `AGENTS.md`, about 160 lines: your project on top, the kit's workflow, commands and verified traps below. `CLAUDE.md` imports it. A lint keeps it short and its paths real. |
-| **A quality bar** | Starting rules for how the game moves and what may ship: the twelve principles of animation and juice ([docs/feel.md](docs/feel.md)), making and reviewing assets ([docs/assets.md](docs/assets.md)), read-only critics who hunt for what is broken, unclear or dull ([docs/critique.md](docs/critique.md)). |
+| **A quality bar** | Starting rules for how the game moves and what may ship: the twelve principles of animation and juice ([docs/feel.md](docs/feel.md)), making and reviewing assets ([docs/assets.md](docs/assets.md)), read-only critics who hunt for what is broken, unclear or dull ([docs/critique.md](docs/critique.md)), what makes a game look and read generic, with a gate for what a script can tell and a review by a fresh agent for the rest ([docs/slop.md](docs/slop.md)). |
 | **Setup** | `tools/setup.ps1 -InstallGodot` fetches the pinned Godot and checks its SHA-512. gdUnit4 is vendored. `tools/doctor.ps1` names what is missing and the command that fixes it. |
 | **CI** | `.github/workflows/ci.yml` runs the same check on Ubuntu and Windows. |
 
@@ -109,7 +110,7 @@ or `uv`: type it the same in pwsh and in bash.
 it, then name the game, set up and check:
 
 ```sh
-pwsh ./tools/new_game.ps1 -Title "My Game" -Blurb "One line about it." -RemoveKitTests
+pwsh ./tools/new_game.ps1 -Title "<Title>" -Blurb "One line about it." -RemoveKitTests
 pwsh ./tools/setup.ps1 -InstallGodot
 pwsh ./tools/check.ps1
 ```

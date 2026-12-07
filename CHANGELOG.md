@@ -1,5 +1,32 @@
 # Changelog
 
+## Unreleased
+
+- **Slop.** `docs/slop.md`: everything that moves, glows, takes a colour or says something
+  answers an event, a state the player must notice now, or a choice written down for this game
+  (its fiction or reference). It gives the smells by area, each with a fix and an example.
+  Two checks stand behind it. A gate, `slop` (`tools/check_slop.py`), fails only what a script
+  can tell for certain: an emoji in a script or in text the game's data shows; filler, file
+  paths and kit words in scene text, translations and the window title; template colours.
+  The slop review does the rest: a fresh, read-only subagent reads the diff, the captures and
+  the gate's output against the page, and each finding is settled by a fix or by naming its
+  answer. Exceptions to the gate: a `# slop-ok: <reason>` mark, or a `path | rule | reason`
+  line in the owner's `slop_allowlist.txt` under `tools/ci/`. `entry_files` in
+  `tools/ci/gate_support.py` takes a tuple of suffixes. The `new_game.ps1` examples name the
+  game `<Title>`: the gate fails a window title of `My Game`. `.claude/settings.json`
+  pre-approves the gate.
+- **AGENTS.md.** Quality says the rule above in five lines and names `docs/slop.md`. The Kit
+  part runs the slop review before Done on a player-visible change, so a project with its own
+  Project part hears of it.
+- **Feel and critique.** `docs/feel.md`: a cue answers an event, a state or a choice written
+  down for this game, and is sized by its weight; UI is still at rest. `docs/critique.md`: the
+  visual critic's slop pass; decoration is no fix for dull; new marks are read.
+  `docs/assets.md`: a look anyone could have made.
+- **Sample game.** Its own palette, written down beside the colours in
+  `scripts/game/game.gd`: lamps at night, a flagstone floor, cold iron lamps, the lit lamp the
+  one warm colour, the player the one bright blue. The night around the board is the clear colour
+  in `project.godot`. The old floor and lamp colours were flatuicolors.com swatches.
+
 ## 0.2.0
 
 Fixes and lessons from using the kit since 0.1.0. Godot 4.7.2, gdUnit4 6.2.2, as before.

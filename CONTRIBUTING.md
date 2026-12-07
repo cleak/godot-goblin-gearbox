@@ -5,8 +5,8 @@
   engine version: open an issue first.
 - `pwsh ./tools/setup.ps1 -InstallGodot`, then `pwsh ./tools/check.ps1` green, with the kit's
   own tests in place (`tools/tests/`, `test/kit/`). Green is its last line,
-  `check: PASSED: 14 passed, 0 failed, 1 skipped`, after about three and a half minutes:
-  1,232 pytest cases, 126 gdUnit4 cases.
+  `check: PASSED: 15 passed, 0 failed, 1 skipped`, after about three and a half minutes:
+  1,296 pytest cases, 126 gdUnit4 cases.
 - CI runs it on Windows and Linux: a test for one system says so through `windows_only`,
   `posix_only` or `linux_only` (`tools/tests/_gate_fixtures.py`), and a branch for another
   system is tested with that system's name passed in.

@@ -29,7 +29,7 @@ pwsh ./tools/check.ps1 -SkipTests -Path <file or folder>
 ```
 
 Every gate, then every suite. `-Changed`: the gates, and tests only for the suites the diff
-can affect. `-Fix`: gdformat rewrites files first. Fifteen gates run one after another. A
+can affect. `-Fix`: gdformat rewrites files first. Sixteen gates run one after another. A
 failure never stops the run.
 
 | Gate | Runs | A pass proves | It does not prove |
@@ -46,6 +46,7 @@ failure never stops the run.
 | `architecture` | `tools/check_architecture.py` | No reference crosses a layer the wrong way: [architecture.md](architecture.md). `skipped` while no `tools/ci/architecture_modules.json` declares the layers | References through scenes |
 | `typed-ternary` | `tools/check_typed_ternaries.py` | No `[]` or `{}` in a ternary that feeds a typed container | The same literal as a function argument |
 | `wall-clock` | `tools/check_test_wallclock.py` | No test waits on the clock. In any script: no loop that adds up its own sleeps | A `Timer` node a test builds |
+| `slop` | `tools/check_slop.py` | No emoji in a script or in text the game's data shows; no filler, file path or kit word in scene text, translations or the window title; no template colour: [slop.md](slop.md) | Whether a motion, colour or line is motivated, text that code shows, comments, test names, docs: the slop review reads those |
 | `agents-md` | `tools/check_agents_md.py` | `AGENTS.md` is within budget and names real files | That its rules are right |
 | `tests` | `tools/test.ps1`, or `tools/test_shards.py` with `-Changed` | The suites pass | Behaviour no test covers; how the game looks |
 
@@ -123,7 +124,7 @@ Python tests. The hosted Linux runner was not measured.
 | `pwsh ./tools/setup.ps1` | `uv sync`, finds Godot, first import, then `doctor.ps1`. `-InstallGodot` downloads the pinned Godot when none is found. `-PreCommit` installs the gdlint and gdformat git hooks. Safe to run again | 0 ready, 1 a step failed or doctor found a problem |
 | `pwsh ./tools/doctor.ps1` | One line per prerequisite, `[ok]`, `[FAIL]` or `[warn]`, with a `fix:` line under each problem | 0 nothing required is missing, 1 a `[FAIL]` |
 | `pwsh ./tools/install_godot.ps1` | Downloads this machine's build of `kit.json` `godot.version` (Windows x86_64, Linux x86_64 or arm64, macOS universal) into `.tools/godot/`, checks its SHA-512 against `kit.json` before anything is unpacked, makes the program executable on Linux and macOS, and runs its `--version`. `-Force` installs again. `-Source <url or zip>` takes it from elsewhere. `-SkipChecksum` installs unverified. `-Platform`, `-Architecture`: another system's download; it must still run here | 0 installed or already there, 1 refused or failed |
-| `pwsh ./tools/new_game.ps1 -Title "My Game"` | Sets `config/name` in `project.godot`, and `config/description` with `-Blurb "..."`; without it, it prints the description that stays. `-RemoveKitTests` deletes the kit's own tests: `tools/tests/` and `test/kit/` | 0, or 1 with one line |
+| `pwsh ./tools/new_game.ps1 -Title "<Title>"` | Sets `config/name` in `project.godot`, and `config/description` with `-Blurb "..."`; without it, it prints the description that stays. `-RemoveKitTests` deletes the kit's own tests: `tools/tests/` and `test/kit/` | 0, or 1 with one line |
 | `pwsh ./install.ps1 -Target <project>` | Puts the kit into an existing Godot project, or updates it there. See below | 0 done or nothing to do, 1 refused |
 
 `doctor.ps1` requires: PowerShell (7.0 or newer on Windows, 7.2 or newer on Linux and macOS),
@@ -267,8 +268,10 @@ scripts and you have renamed what its naming rules reject, or relaxed the rule i
 declared: [architecture.md](architecture.md)), `ruff` (no Python of your own under `tools/`)
 and `pytest` (the kit's own tests are not installed). So do `shader-lint` when you have no
 shader and `scenes` when the project has no main scene. A project with neither ends its first
-clean run with `check: PASSED: 10 passed, 0 failed, 5 skipped`; with a main scene it is 11
-passed, 4 skipped. The type gate passes, and its line in the table says strict typing is off.
+clean run with `check: PASSED: 11 passed, 0 failed, 5 skipped`; with a main scene it is 12
+passed, 4 skipped. Expect `slop` to fail on template colours or default label text the project's
+scenes already have, each line with its fix. The type gate passes, and its line in the table says
+strict typing is off.
 
 ### Removing the kit
 
@@ -311,6 +314,7 @@ There is no uninstaller. If the install is one commit, revert it. Otherwise
 | `uv run python tools/check_architecture.py` | `--shrink`, `--baseline`, `--update-node-classes` | 0 ok or not configured, 1 violation, 2 bad manifest |
 | `uv run python tools/check_typed_ternaries.py` | `[path ...]` | 0 clean, 1 finding, 2 bad path |
 | `uv run python tools/check_test_wallclock.py` | `[path ...]` | 0 clean, 1 finding, 2 bad path |
+| `uv run python tools/check_slop.py` | `[path ...]`, `--marks`, `--root <dir>` | 0 clean, 1 finding, stale entry, a file it cannot scan or no file, 2 bad path, allowlist or kit.json |
 | `uv run python tools/check_agents_md.py` | `[path]`, `--max-bytes <n>`, `--max-lines <n>`, `--max-columns <n>`, `--allow <glob>`, `--root <dir>` | 0 clean, 1 findings, 2 usage |
 | `uv run pytest tools/tests/test_<name>.py -k <test>` | The whole folder as the gate runs it: `uv run pytest tools/tests -n 4 --dist loadgroup` | 0 pass, 1 failure, 4 bad arguments, 5 no test ran |
 
@@ -351,6 +355,19 @@ fails). The wall-clock check flags `OS.delay_*`, `Time.get_ticks_*`, `Time.get_u
 `create_timer(` and `await_millis(` under `tests.root`. Its second rule covers every authored
 script and takes no exception: a loop that bounds its wait by adding up its sleeps
 (`OS.delay_msec(10)` beside `waited += 10`) is reported as `summed sleep (use a deadline)`.
+
+**check_slop.py** fails only what a script can tell for certain: an emoji in any string or
+comment of a `.gd` (the tests folder too) or in text the game's data shows; filler, a file path
+or a kit word in scene text, translations and the window title (`config/name`); a template
+colour in `.gd`, `.tscn` and `.tres` outside the tests folder. It reads nothing under `addons/`
+or `tools/`, and no Markdown. Text that code builds, motion, effects, comments, test names and
+docs are left to the slop review, an agent's read of the diff. A mark exempts its line:
+`# slop-ok: <reason>`, with a reason of three words or more that names the event, state or owner
+decision. A mark alone on its line also exempts the next line; one after code covers only its
+own. `--marks` lists each mark used. A scene, resource, translation or `project.godot` takes no
+mark: its only exception is a `path | rule | reason` line in a file the owner adds under
+`tools/ci/`, `slop_allowlist.txt`. An entry that no longer matches a finding fails. The rules,
+their fixes and the review: [slop.md](slop.md).
 
 **test_scripts_ascii.ps1** checks bytes: a byte order mark, a NUL (UTF-16) or a non-ASCII
 byte fails. Windows PowerShell 5.1 misreads such a file. In a project with

@@ -60,6 +60,7 @@ ALL_GATES = [
     "architecture",
     "typed-ternary",
     "wall-clock",
+    "slop",
     "agents-md",
     "tests",
 ]
@@ -130,13 +131,14 @@ def test_all_gates_pass_quietly_and_in_order(tmp_path: Path) -> None:
     assert rows["ruff"] == ("skipped", "no Python files under tools/")
     assert rows["pytest"] == ("skipped", "tools/tests not present")
     assert rows["wall-clock"] == ("skipped", "tools/check_test_wallclock.py not present")
+    assert rows["slop"] == ("skipped", "tools/check_slop.py not present")
     assert rows["scenes"] == ("skipped", "addons/agent_devtools not present")
     assert rows["agents-md"] == ("skipped", "AGENTS.md not present")
     assert rows["gdlint"][1] == "gdlint summary line"
     # A Godot gate shows the tool's verdict line.
     assert rows["project-lint"][1] == "LINT_PROJECT_OK errors=0 warnings=0"
     assert rows["validate-all"][1] == "VALIDATE_ALL_OK loaded=1"
-    assert "check: PASSED: 7 passed, 0 failed, 8 skipped" in result.stdout
+    assert "check: PASSED: 7 passed, 0 failed, 9 skipped" in result.stdout
     # Passing gates stay quiet; their output is in the log.
     assert "OUTPUT_OF_" not in result.stdout
     assert "OUTPUT_OF_gdlint" in (root / "artifacts" / "check" / "gdlint.log").read_text()
@@ -151,7 +153,7 @@ def test_project_folder_with_brackets_and_quotes_runs_every_gate(tmp_path: Path)
     result = run_tool(root, "check.ps1", env=env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "could not start" not in result.stdout
-    assert "check: PASSED: 7 passed, 0 failed, 8 skipped" in result.stdout
+    assert "check: PASSED: 7 passed, 0 failed, 9 skipped" in result.stdout
     assert "FAKE_GODOT" in (root / "artifacts" / "check" / "project-lint.log").read_text()
 
 
@@ -280,7 +282,7 @@ def test_a_failing_gate_fails_the_run_but_not_the_gates_after_it(tmp_path: Path)
     # Only the failing gates' output is shown.
     assert "OUTPUT_OF_gdlint" in result.stdout and "OUTPUT_OF_test-lint" in result.stdout
     assert "OUTPUT_OF_typecheck" not in result.stdout
-    assert "check: FAILED (gdlint, test-lint): 5 passed, 2 failed, 8 skipped" in result.stdout
+    assert "check: FAILED (gdlint, test-lint): 5 passed, 2 failed, 9 skipped" in result.stdout
 
 
 def _tool_run(script: str) -> str:
@@ -639,6 +641,56 @@ def test_agents_md_gate_needs_the_file_and_its_lint(tmp_path: Path) -> None:
     no_lint = run_tool(root, "check.ps1", "-SkipTests", env=env)
     assert no_lint.returncode == 0, no_lint.stdout + no_lint.stderr
     assert _rows(no_lint.stdout)["agents-md"] == ("skipped", "tools/check_agents_md.py not present")
+
+
+SLOP_STUB = """import os
+import sys
+
+code = int(os.environ.get("FAKE_SLOP_EXIT", "0"))
+if code == 1:
+    print("main.tscn:5: emoji: U+1F680 in player text. Draw the icon as a texture"
+          " in the game's style, or use a word")
+    print("1 finding(s). Each rule and its fix: docs/slop.md")
+elif code == 2:
+    print("kit.json: slop.allowlist is not a string", file=sys.stderr)
+else:
+    print("slop: ok (3 files, 0 marks)")
+sys.exit(code)
+"""
+
+
+def test_slop_gate_shows_its_verdict_and_is_skipped_without_its_file(tmp_path: Path) -> None:
+    """The row shows the gate's last line: the ok line on a pass, the finding count on a
+    failure. Exit 2 (a bad path, allowlist or kit.json) says so."""
+    root, env = _project(tmp_path)
+    env = _python_env(tmp_path, env)
+    write(root / ".venv" / "pyvenv.cfg", "")  # no first `uv sync`
+    write(root / "tools" / "check_slop.py", SLOP_STUB)
+
+    clean = run_tool(root, "check.ps1", "-SkipTests", env=env)
+    assert clean.returncode == 0, clean.stdout + clean.stderr
+    assert _rows(clean.stdout)["slop"] == ("pass", "slop: ok (3 files, 0 marks)")
+
+    finding = run_tool(root, "check.ps1", "-SkipTests", env=env | {"FAKE_SLOP_EXIT": "1"})
+    assert finding.returncode == 1, finding.stdout + finding.stderr
+    assert _rows(finding.stdout)["slop"] == (
+        "FAIL",
+        "exit 1: 1 finding(s). Each rule and its fix: docs/slop.md",
+    )
+    assert "main.tscn:5: emoji: U+1F680 in player text" in finding.stdout
+    assert "check: FAILED (slop)" in finding.stdout
+
+    usage = run_tool(root, "check.ps1", "-SkipTests", env=env | {"FAKE_SLOP_EXIT": "2"})
+    assert usage.returncode == 1, usage.stdout + usage.stderr
+    assert _rows(usage.stdout)["slop"] == (
+        "FAIL",
+        "exit 2: tools/check_slop.py could not run as asked (path, allowlist or kit.json)",
+    )
+
+    (root / "tools" / "check_slop.py").unlink()
+    gone = run_tool(root, "check.ps1", "-SkipTests", env=env)
+    assert gone.returncode == 0, gone.stdout + gone.stderr
+    assert _rows(gone.stdout)["slop"] == ("skipped", "tools/check_slop.py not present")
 
 
 def test_architecture_gate_is_skipped_when_no_layers_are_declared(tmp_path: Path) -> None:
