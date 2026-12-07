@@ -26,6 +26,7 @@
 #   architecture   tools/check_architecture.py
 #   typed-ternary  tools/check_typed_ternaries.py
 #   wall-clock     tools/check_test_wallclock.py
+#   slop           tools/check_slop.py            generic text, colours, motion: docs/slop.md
 #   agents-md      tools/check_agents_md.py       AGENTS.md is well-formed
 #   tests          tools/test.ps1, or `uv run python tools/test_shards.py` with -Changed
 #
@@ -569,6 +570,9 @@ Invoke-PythonGate -Name "typed-ternary" -Requires "tools/check_typed_ternaries.p
     -Arguments @("python", "tools/check_typed_ternaries.py")
 Invoke-PythonGate -Name "wall-clock" -Requires "tools/check_test_wallclock.py" `
     -Arguments @("python", "tools/check_test_wallclock.py")
+Invoke-PythonGate -Name "slop" -Requires "tools/check_slop.py" `
+    -Arguments @("python", "tools/check_slop.py") `
+    -ExitDetails @{ 2 = "tools/check_slop.py could not run as asked (path, allowlist or kit.json)" }
 if (-not (Test-Path -LiteralPath (Join-Path $projectRoot "AGENTS.md") -PathType Leaf)) {
     Add-GateResult -Name "agents-md" -Status "skipped" -Detail "AGENTS.md not present"
 } else {

@@ -13,9 +13,12 @@ const MOVES: Dictionary[StringName, Vector2i] = {
 	&"move_down": Vector2i.DOWN,
 }
 const LAMP_CELLS: Array[Vector2i] = [Vector2i(1, 1), Vector2i(5, 1), Vector2i(3, 3)]
-const FLOOR_COLOR: Color = Color("2f3542")
-const LAMP_DARK_COLOR: Color = Color("57606f")
-const LAMP_LIT_COLOR: Color = Color("ffd32a")
+# The look: lamps at night. The lit lamp is the one warm colour, so the player counts lit
+# lamps at a glance; the player (main.tscn) is the one bright blue; the night around the
+# board is the clear colour in project.godot.
+const FLOOR_COLOR: Color = Color("34302c")  # flagstone at night
+const LAMP_DARK_COLOR: Color = Color("5e6770")  # cold iron, unlit
+const LAMP_LIT_COLOR: Color = Color("f2a93b")  # candle flame
 
 @export var board_size: Vector2i = Vector2i(7, 5)
 @export var start_cell: Vector2i = Vector2i(3, 2)

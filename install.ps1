@@ -131,8 +131,8 @@ $ownedTrees = @("tools", "addons/agent_devtools")
 $notInstalled = @(
     "tools/tests/", "tools/kit_manifest.json", "tools/ci/architecture_modules.json",
     "tools/ci/architecture_allowlist.txt", "tools/ci/test_wallclock_allowlist.txt",
-    "tools/ci/typed_ternary_allowlist.txt", "tools/ci/test_timings.json", "tools/ci/slow_suites.txt",
-    "tools/ci/always_run_suites.txt"
+    "tools/ci/typed_ternary_allowlist.txt", "tools/ci/slop_allowlist.txt",
+    "tools/ci/test_timings.json", "tools/ci/slow_suites.txt", "tools/ci/always_run_suites.txt"
 )
 # Starter files: written where the target has none, recorded in the manifest, and kept
 # up to date while the target's copy is unchanged.

@@ -25,6 +25,7 @@ TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(TOOLS / "ci"))
 import check_architecture  # noqa: E402
+import check_slop  # noqa: E402
 import check_test_wallclock  # noqa: E402
 import check_typed_ternaries  # noqa: E402
 import gate_support  # noqa: E402
@@ -61,6 +62,16 @@ def test_typed_ternaries_names_a_file_with_a_name_outside_the_code_page(
     console = LegacyConsole(monkeypatch)
     assert check_typed_ternaries.main([], root=root) == 1
     assert "scripts/game/\\u30b2\\u30fc\\u30e0.gd:1: untyped [] / {}" in console.text()
+
+
+def test_slop_names_a_file_and_an_emoji_outside_the_code_page(tmp_path: Path, monkeypatch) -> None:
+    finding = 'func _ready() -> void:\n\tlabel.text = "\U0001f680 Play"\n'
+    root = _write(tmp_path, {"scripts/game/ゲーム.gd": finding})
+    console = LegacyConsole(monkeypatch)
+    assert check_slop.main([], root=root) == 1
+    said = console.text()
+    assert "scripts/game/\\u30b2\\u30fc\\u30e0.gd:2: emoji: U+1F680 in a string." in said
+    assert "1 finding(s)." in said
 
 
 def test_wall_clock_prints_a_line_with_a_comment_outside_the_code_page(
@@ -164,7 +175,7 @@ def test_a_gate_survives_a_locale_that_has_no_utf8_at_all(tmp_path: Path) -> Non
 def test_a_broken_kit_json_is_one_line_and_exit_2_for_every_gate(tmp_path: Path, capsys) -> None:
     root = _write(tmp_path, {"kit.json": "{broken", "test/unit/test_x.gd": "extends Node\n"})
     _write(root, {check_architecture.MANIFEST: json.dumps({"modules": {}})})
-    for gate in (check_typed_ternaries, check_test_wallclock, check_architecture):
+    for gate in (check_typed_ternaries, check_test_wallclock, check_architecture, check_slop):
         assert gate.main([], root=root) == 2, gate.__name__
         error = capsys.readouterr().err
         assert error.count("\n") == 1 and "kit.json is not valid JSON" in error, gate.__name__

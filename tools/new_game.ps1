@@ -17,9 +17,9 @@
 # game. The sample game's tests in test/unit/ stay.
 #
 # Usage:
-#   pwsh ./tools/new_game.ps1 -Title "My Game"
-#   pwsh ./tools/new_game.ps1 -Title "My Game" -Blurb "A short tagline."
-#   pwsh ./tools/new_game.ps1 -Title "My Game" -RemoveKitTests
+#   pwsh ./tools/new_game.ps1 -Title "<Title>"
+#   pwsh ./tools/new_game.ps1 -Title "<Title>" -Blurb "A short tagline."
+#   pwsh ./tools/new_game.ps1 -Title "<Title>" -RemoveKitTests
 #Requires -Version 7.0
 
 [CmdletBinding()]

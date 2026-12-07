@@ -9,7 +9,7 @@ Building a game, not changing the kit? Start with this. It names the game and de
 kit's own tests, which you do not need:
 
 ```sh
-pwsh ./tools/new_game.ps1 -Title "My Game" -Blurb "One line about it." -RemoveKitTests
+pwsh ./tools/new_game.ps1 -Title "<Title>" -Blurb "One line about it." -RemoveKitTests
 ```
 
 ## 1. Find the marks
@@ -44,7 +44,7 @@ ask you before they invent any design, and `pwsh ./tools/doctor.ps1` warns while
 | Fixed decisions | Choices that are costly to reverse and that an agent would otherwise decide again: renderer, physics, platforms, player count, input, frame target, what needs your yes | 1 line each | Taste that changes monthly; anything a gate enforces |
 | Layout | One row per module: path, what it holds, what it may name | 5-15 rows | Every folder; file lists |
 | Architecture | The rules that keep this codebase's shape | 1-2 lines each | A rule nobody will enforce |
-| Quality | Your bar for what the player sees and hears: how it must move, what may not ship, where each asset's source is recorded. The pages behind it: [feel.md](feel.md), [assets.md](assets.md), [critique.md](critique.md) | 3-5 lines | The method itself: it is in those pages |
+| Quality | Your bar for what the player sees and hears: how it must move, what may not ship, where each asset's source is recorded. The pages behind it: [feel.md](feel.md), [assets.md](assets.md), [critique.md](critique.md), [slop.md](slop.md) | 3-5 lines | The method itself: it is in those pages |
 | Git | When agents commit, push, branch; your message format | 2-4 lines | What git does anyway |
 | Done | Your extra gates: design updated, changelog, save migration | 1 line each | Steps the Kit part already has |
 
@@ -67,7 +67,7 @@ Then make tools/ci/architecture_modules.json match Layout and run pwsh ./tools/c
 
 | Changed in `AGENTS.md` | Change too |
 |---|---|
-| The game's name | `pwsh ./tools/new_game.ps1 -Title "My Game" -Blurb "One line about it."` sets name and description in `project.godot`. Screenshots and saves follow the name |
+| The game's name | `pwsh ./tools/new_game.ps1 -Title "<Title>" -Blurb "One line about it."` sets name and description in `project.godot`. Screenshots and saves follow the name |
 | Layout | `tools/ci/architecture_modules.json`, then `uv run python tools/check_architecture.py`: [architecture.md](architecture.md) |
 | Input actions | `tools/add_input_action.gd` adds one: [tools.md](tools.md). No tool removes one: delete its entry under `[input]` in `project.godot`, or in the editor's Input Map |
 | A folder of third-party or generated code | `source.exclude` in `kit.json` |

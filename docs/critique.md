@@ -10,10 +10,16 @@ A starting bar. The owner edits it.
 - Final quality in what ships. No placeholders.
 - Characters and places with personality: a shape has a reason, a world suggests a story.
 - Substantive and its own. Never a generic time-waster.
-- Feel on everything the player sees and hears: [feel.md](feel.md).
+- Nothing generic: no stock words, palette, title screen or effect stack another game could
+  ship unchanged: [slop.md](slop.md).
+- Feel on everything the player sees and hears, each cue answering an event (or the player's
+  input), a state the player must notice now, or a choice written down for this game (its
+  fiction or reference): [feel.md](feel.md).
 - Proven: tests, and pictures someone opened. Never handed back broken.
 
 Dull is a defect like any other: it gets a finding, evidence and a fix.
+The fix is a decision, a rule or something only this game has. Decoration added to answer dull
+(particles, glow, copy) is itself a finding.
 
 ## Rules for a critic
 
@@ -26,12 +32,14 @@ Dull is a defect like any other: it gets a finding, evidence and a fix.
 - Say what is strong and must be kept. The fixers need to know what not to break.
 - A finding only the designer can settle is a question with two to four options, never a
   silent decision.
+- Every new slop-ok mark is read and its reason checked:
+  `uv run python tools/check_slop.py --marks`.
 
 ## Three critics
 
 | Critic | Does | Reports |
 |---|---|---|
-| Visual: an exacting art director | Captures every level or area, at its brightest and darkest, in each mode, the HUD, the title; several seeds. Measures the pictures against the reference: medians of small blocks, luma, chroma | A verdict against the reference and against the last round; about a dozen issues, each with the picture, the reason and a fix with numbers |
+| Visual: an exacting art director | Captures every level or area, at its brightest and darkest, in each mode, the HUD, the title; several seeds. Measures the pictures against the reference: medians of small blocks, luma, chroma; the slop pass: what each moving or glowing thing answers (an event or the player's input, a state the player must notice now, or a choice written down for this game: its fiction or reference), every use of the accent, the questions of the slop review in [slop.md](slop.md) | A verdict against the reference and against the last round; about a dozen issues, each with the picture, the reason and a fix with numbers |
 | Play: a veteran player of the genre | Plays through the runtime loop. Tries to break it. Hunts for bugs, confusion and dull moments | Bugs with an exact repro (seed, keys, evidence); what could not be read; how it feels; what is dull, unfair or always the right choice, each with a proposal |
 | Code: correctness only | Reads the seams: async, re-entrancy, restart, pause, saves. May run the tests, starts no windowed game | Findings from critical to low with file and line, a failure scenario and a fix. No style |
 
@@ -47,6 +55,7 @@ Questions for the play critic. Each answer names the moment it saw.
 - When was I last surprised? Ten minutes without is a finding.
 - Did anything hurt me that I could not have seen coming?
 - Could this moment sit unchanged in another game? What here is this game's own?
+- Cover the name: could this title screen, HUD, palette or font open another game?
 - What would I tell a friend about afterwards? Nothing is a finding.
 
 ## Design panels
@@ -77,7 +86,8 @@ playtest by people.
    round reads it, and `artifacts/` is not kept. Accepted findings become tasks; questions
    go to the designer.
 4. The next round opens with a table of the last round's findings: fixed, partial or
-   regressed, each with evidence. A fix that went too far shows up here.
+   regressed, each with evidence. A fix that went too far shows up here. A dull finding fixed
+   only in presentation (tweens, particles, shaders, colours, copy) is partial.
 
 ## Scored rounds
 
