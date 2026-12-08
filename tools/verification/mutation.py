@@ -34,8 +34,9 @@ Every mutant ends as exactly one of:
                           equivalent, with a rationale
     timeout               the run, or one suite of it, was killed at its time limit; not
                           a kill, also when another suite failed an assertion
-    tool_error            the run says nothing: no report, a suite that never reported,
-                          a test that ended in an error with no failed assertion
+    tool_error            the run says nothing: no report, a suite that never reported
+                          (also when another suite failed an assertion), a test that
+                          ended in an error with no failed assertion
     not_run               left out: over the profile's max_mutants, or the run stopped
 
 The score is kills / (kills + survivors), reported with every other count beside it. A
@@ -263,13 +264,18 @@ def judge(run: runner.SuiteRun, approved: bool) -> tuple[str, str, list[str]]:
         if kills:
             detail += f"; {len(kills)} test(s) had failed by a failed assertion"
         return TIMEOUT, detail, []
+    broken = runner.load_error(run)
+    if broken:
+        # Before a kill is counted, as above: a suite that never reported ended nobody
+        # knows how, and a kill is a failed assertion in a run that ended whole.
+        if kills:
+            broken += f"; {len(kills)} test(s) had failed by a failed assertion"
+        return TOOL_ERROR, broken, []
     if kills:
         return KILLED, f"{len(kills)} test(s) failed by a failed assertion", kills
-    broken = runner.load_error(run)
-    if broken or report["counts"]["failed"] or report["exit_code"] != 0:
+    if report["counts"]["failed"] or report["exit_code"] != 0:
         detail = (
-            broken
-            or f"the tests ended in an error with no failed assertion (exit {report['exit_code']})"
+            f"the tests ended in an error with no failed assertion (exit {report['exit_code']})"
         )
         return TOOL_ERROR, detail, []
     if approved:

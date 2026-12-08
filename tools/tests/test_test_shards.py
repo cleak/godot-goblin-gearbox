@@ -1219,6 +1219,10 @@ def test_one_process_reports_two_suites_under_one_name_and_each_gets_a_result(
     # Which of the two failed the name cannot say: one did, and it is not lost.
     assert (inventory["counts"]["passed"], inventory["counts"]["failed"]) == (2, 1)
     assert rows["res://test/support/contract.gd"]["cases"] == {"test_x": "passed"}
+    # The owner named is the rule of `claim_reports`, not a guess at the truth: results
+    # under one name go, in the order the report holds them, to the suites in path order.
+    # The same report gives the same inventory each time, which is what two runs are
+    # compared by. Here the second result under the name failed, so the second suite has it.
     assert shards.suite_inventory.problems(inventory, every_suite=True) == [
         "res://test/unit/test_second.gd::test_x: failed"
     ]

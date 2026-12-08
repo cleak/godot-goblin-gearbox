@@ -60,10 +60,12 @@ What the `requirements` gate holds it to:
 - An active rule has a test, and each test is a function that exists, ran and passed.
 - A rule that was active in the parent revision is still there. It stays active, or it is
   `superseded` by an entry that names the active rule and the released text that replaced
-  it. Removing the rule, or one of its tests, is deleting a check: that fails. Only the
-  owner's authorization file retires a test. The gate checks that the entry names an active
-  rule and a file that exists. It does not read whether that text replaces the old rule: a
-  reviewer does.
+  it. Removing the rule, or one of its tests, is deleting a check: that fails. A test stops
+  being held to a rule in two ways. The rule is superseded: the gate then asks for none of
+  that rule's tests. Or the rule stays active and the owner's authorization file retires
+  that test: nothing else does. The gate checks that the entry names an active rule and a
+  file that exists. It does not read whether that text replaces the old rule: a reviewer
+  does.
 - The change is what it says it is (below).
 
 Earlier rules stay active until a released task supersedes them: their tests run in every
@@ -140,7 +142,7 @@ tests are never touched.
 
 | Outcome | Means |
 |---|---|
-| `killed_behaviorally` | A test failed by a failed assertion |
+| `killed_behaviorally` | A test failed by a failed assertion, in a run in which every suite reported |
 | `survived` | Every test passed: an assertion is missing, or nothing observable changed |
 | `invalid_compile` | The patched script does not compile, or raised a script error: a broken patch, not a good test |
 | `equivalent_approved` | It survived, and the owner's authorization file calls it equivalent, with a rationale |
@@ -179,7 +181,9 @@ folder.
 
 - A scenario sets a state up with a `call` step and then does the thing under test through
   input actions. A command that writes the score proves nothing about scoring.
-- It takes at least one screenshot: the run shows what it reached.
+- It takes at least one screenshot: the run shows what it reached. Each screenshot step
+  takes a file name of its own: a second picture under one name replaces the first, and
+  the run counts the one image that is left.
 - An engine error logged while the game ran fails the gate.
 - No display, or a headless game: `unsupported`. Never a pass.
 
@@ -252,6 +256,10 @@ That this tree, under this profile, on this machine, passed these gates. Not mor
   frozen copy of the kit over it (the tools, the addons, the profile), runs the same command
   there, and compares the two reports: profile, tree digest, test inventory. A tree digest
   that differs: the agent's tree was not that commit, or its kit is not the frozen one.
+  The inventory is a file of each run, `artifacts/verify/<run id>/test-inventory.json`:
+  every suite and test function the `tests` gate judged, with how it ended. The report
+  holds the counts (`test_counts`) and lists that file under `artifacts` with its SHA-256:
+  two runs in which the same functions ended the same way list the same hash.
 - Tests, mutants and reviews written by one model share its blind spots. An oracle written
   apart from the game is stronger than a second role name.
 - A mutation score is about the mutants that were written. Coverage is not measured in this

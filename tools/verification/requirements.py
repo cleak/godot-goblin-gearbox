@@ -136,24 +136,75 @@ def parse(raw: bytes, shown: str) -> dict:
     return registry
 
 
+@dataclass(frozen=True)
+class _Line:
+    """One line of a GDScript text, as the two comparisons below read it."""
+
+    # The line, without the spaces at its end unless they are the text of a string.
+    text: str
+    # It begins inside a string literal: no statement, no comment, never blank.
+    in_string: bool
+
+    @property
+    def top_level(self) -> bool:
+        return not self.in_string and TOP_LEVEL.match(self.text) is not None
+
+    @property
+    def blank_or_comment(self) -> bool:
+        return not self.in_string and (not self.text or self.text.lstrip().startswith("#"))
+
+
+def _lines(text: str) -> list[_Line]:
+    """The lines of a GDScript text, each with whether it begins inside a string literal:
+    line ends evened out, and the spaces at a line's end dropped where the line ends
+    outside a string. A string runs from its quote (`"`, `'`, or three of either) to the
+    same quote again, over as many lines as it takes, a `\\` taking the character after
+    it. So a line of a string that starts in column 0 is no statement, one that begins
+    with `#` is no comment, and a quote in a comment opens nothing."""
+    found: list[_Line] = []
+    quote = ""  # The quote that ends the string a line stands in; "" outside a string.
+    for line in text.replace("\r\n", "\n").split("\n"):
+        in_string = bool(quote)
+        index = 0
+        while index < len(line):
+            character = line[index]
+            if quote:
+                if character == "\\":
+                    index += 2
+                elif line.startswith(quote, index):
+                    index += len(quote)
+                    quote = ""
+                else:
+                    index += 1
+            elif character == "#":
+                break
+            elif character in "\"'":
+                quote = character * 3 if line.startswith(character * 3, index) else character
+                index += len(quote)
+            else:
+                index += 1
+        found.append(_Line(line if quote else line.rstrip(), in_string))
+    return found
+
+
 def function_source(text: str, name: str) -> str | None:
     """The source of the top-level function `name` in a GDScript text, for comparing two
     versions of it: from its `func` line to the line before the next top-level statement,
     without the blank lines and comments that trail it (they belong to what follows),
-    line ends and trailing spaces evened out. None when there is no such function."""
-    lines = text.replace("\r\n", "\n").split("\n")
+    line ends and trailing spaces evened out. A string literal is read as one (`_lines`):
+    its lines end no function, and none of them is a comment. None when there is no such
+    function."""
+    lines = _lines(text)
     start = re.compile(FUNCTION.format(name=re.escape(name)))
     for index, line in enumerate(lines):
-        if not start.match(line):
+        if line.in_string or not start.match(line.text):
             continue
-        body = [line.rstrip()]
-        for following in lines[index + 1 :]:
-            if TOP_LEVEL.match(following):
-                break
-            body.append(following.rstrip())
-        while body and (not body[-1] or body[-1].lstrip().startswith("#")):
-            body.pop()
-        return "\n".join(body)
+        end = index + 1
+        while end < len(lines) and not lines[end].top_level:
+            end += 1
+        while end > index + 1 and lines[end - 1].blank_or_comment:
+            end -= 1
+        return "\n".join(held.text for held in lines[index:end])
     return None
 
 
@@ -168,15 +219,17 @@ def shared_source(text: str) -> str:
     versions of it: the base class, the constants, the hooks and the helpers that every
     test of the file may use. Blank lines and comment lines are left out, line ends and
     trailing spaces evened out: a test written beside the others, with the comment above
-    it, changes nothing here, and a helper that one of them calls does."""
+    it, changes nothing here, and a helper that one of them calls does. A string literal
+    is read as one (`_lines`): every line of a constant's text is kept as it is, and a
+    line of a test's string in column 0 does not end the test."""
     kept: list[str] = []
     in_test = False
-    for line in text.replace("\r\n", "\n").split("\n"):
-        if TOP_LEVEL.match(line):
-            in_test = suite_rules.TEST_FUNC.match(line) is not None
-        if in_test or not line.strip() or line.lstrip().startswith("#"):
+    for line in _lines(text):
+        if line.top_level:
+            in_test = suite_rules.TEST_FUNC.match(line.text) is not None
+        if in_test or line.blank_or_comment:
             continue
-        kept.append(line.rstrip())
+        kept.append(line.text)
     return "\n".join(kept)
 
 

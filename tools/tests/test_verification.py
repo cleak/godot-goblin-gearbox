@@ -2223,3 +2223,235 @@ def test_a_signature_written_over_several_lines_does_not_end_its_function() -> N
     shared = requirements.shared_source(text)
     assert shared == "extends GdUnitTestSuite\nconst AFTER: Array[int] = [\n\t1,\n]"
     assert requirements.shared_source(weaker) == shared
+
+
+# ------------------------------------------------- strings that run over several lines
+
+# A suite whose constants and tests hold string literals of several lines: a line in
+# column 0, a line that begins with "#", an empty line and spaces at a line's end are all
+# the text of a string there, and a quote in a comment opens none.
+LITERALS = (
+    "extends GdUnitTestSuite\n\n"
+    'const EXPECTED: String = """\n# new\n\nrow  \n"""\n'
+    'const QUOTE: String = "\\""\n\n\n'
+    "func test_a() -> void:\n"
+    '\tvar fixture: String = """\nrow\n# kept\n"""\n'
+    "\tassert_str(fixture).is_equal(EXPECTED)\n\n\n"
+    "# About b: it's \"quoted\n"
+    "func test_b() -> void:\n"
+    "\tvar last: String = '''\n# the end'''\n"
+)
+
+
+def test_a_function_does_not_end_at_a_line_of_a_string_that_starts_in_column_0(
+    repo: Path,
+) -> None:
+    """The function was cut at `row`, the first line of its fixture: an assertion changed
+    after the string left the hash as it was, and the changed test was called unchanged."""
+    assert requirements.function_source(LITERALS, "test_a") == (
+        'func test_a() -> void:\n\tvar fixture: String = """\nrow\n# kept\n"""\n'
+        "\tassert_str(fixture).is_equal(EXPECTED)"
+    )
+    stricter = LITERALS.replace("is_equal(EXPECTED)", "is_not_equal(EXPECTED)")
+    assert requirements.function_sha256(stricter, "test_a") != requirements.function_sha256(
+        LITERALS, "test_a"
+    )
+    # A string's last line that begins with "#" is no comment trailing the function.
+    assert requirements.function_source(LITERALS.replace("\n", "\r\n"), "test_b") == (
+        "func test_b() -> void:\n\tvar last: String = '''\n# the end'''"
+    )
+    assert requirements.function_sha256(
+        LITERALS.replace("# the end", "# the start"), "test_b"
+    ) != requirements.function_sha256(LITERALS, "test_b")
+    # Spaces at the end of a line are the string's inside one, and nobody's outside.
+    assert requirements.function_sha256(
+        LITERALS.replace("\nrow\n", "\nrow \n"), "test_a"
+    ) != requirements.function_sha256(LITERALS, "test_a")
+    assert requirements.function_sha256(
+        LITERALS.replace("-> void:\n", "-> void:  \n"), "test_a"
+    ) == requirements.function_sha256(LITERALS, "test_a")
+    # A `func` line that is the text of a string is no function.
+    quoted = LITERALS.replace("# new\n", "func test_z() -> void:\n")
+    assert requirements.function_source(quoted, "test_z") is None
+    assert requirements.function_source(quoted, "test_a") is not None
+    # The guard that reads those hashes: a new link to a test of the parent, changed after
+    # its string, is a test changed for the behaviour.
+    _write(repo, {"test/unit/test_rules.gd": LITERALS})
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "--quiet", "-m", "a suite with strings")
+    _write(repo, {"spec/current.md": "- P01-R01: one is one\n- P01-R02: one stays one\n"})
+    parent = _registry()
+    linked = _registry()
+    linked["requirements"].append(
+        dict(parent["requirements"][0], id="P01-R02", evidence="sensitivity")
+    )
+    assert len(_assess(repo, linked, parent).problems) == 1
+    _write(repo, {"test/unit/test_rules.gd": stricter})
+    assert _assess(repo, linked, parent).problems == []
+
+
+def test_what_a_suite_shares_keeps_the_text_of_its_strings(repo: Path) -> None:
+    """`# new` inside a constant was dropped as a comment: the expected value changed, the
+    hash did not, and a quick run took the red captured against the old value for current."""
+    shared = requirements.shared_source(LITERALS)
+    assert shared == (
+        'extends GdUnitTestSuite\nconst EXPECTED: String = """\n# new\n\nrow  \n"""\n'
+        'const QUOTE: String = "\\""'
+    )
+    assert requirements.shared_source(LITERALS.replace("\n", "\r\n")) == shared
+    for changed in ("# old\n\nrow  \n", "# new\nrow  \n", "# new\n\nrow\n"):
+        other = LITERALS.replace("# new\n\nrow  \n", changed)
+        assert requirements.shared_source(other) != shared, changed
+    # A line of a test's own string in column 0 does not end the test: what follows it is
+    # still the test's, and no part of what the suite shares.
+    stricter = LITERALS.replace("is_equal(EXPECTED)", "is_not_equal(EXPECTED)")
+    assert requirements.shared_source(stricter) == shared
+    # A comment between two statements is still left out, with the quote it holds.
+    assert requirements.shared_source(LITERALS.replace("it's", "it is")) == shared
+    # The record of a red is bound to it.
+    test = "test/unit/test_rules.gd::test_a"
+    _write(repo, {"test/unit/test_rules.gd": LITERALS})
+    bound = red_green.binding(repo, runner.source_manifest(repo), [], test)
+    record = {"kind": "red_green", "parent_commit": "abc", **bound}
+    assert red_green.current(record, "abc", bound)
+    _write(repo, {"test/unit/test_rules.gd": LITERALS.replace("# new", "# old")})
+    moved = red_green.binding(repo, runner.source_manifest(repo), [], test)
+    assert moved["test_function_sha256"] == bound["test_function_sha256"]
+    assert moved["suite_shared_sha256"] != bound["suite_shared_sha256"]
+    assert not red_green.current(record, "abc", moved)
+
+
+# ----------------------------------------------------- a mutant's run that did not end whole
+
+
+def test_a_failed_assertion_beside_a_suite_that_never_reported_is_no_kill() -> None:
+    """One suite failed an assertion and another ended without a result: the kill was
+    counted before anybody asked whether the run had ended whole."""
+    lost = "res://test/unit/test_other.gd"
+    cut = _suite_run(never_reported=[lost])
+    outcome, detail, killers = mutation.judge(cut, approved=False)
+    assert (outcome, killers) == (mutation.TOOL_ERROR, [])
+    assert detail == f"a suite never reported: {lost}; 1 test(s) had failed by a failed assertion"
+    result = mutation.Result(_mutant(), outcome, detail)
+    assert mutation.gate_problems([result]) and not mutation.definite_problems([result])
+    # With no failed assertion the words are the ones they were.
+    silent = _suite_run("passed", code=0, never_reported=[lost])
+    assert mutation.judge(silent, approved=False) == (
+        mutation.TOOL_ERROR,
+        f"a suite never reported: {lost}",
+        [],
+    )
+    # A run that ended whole with a failed assertion is the kill it was.
+    assert mutation.judge(_suite_run(), approved=False) == (
+        mutation.KILLED,
+        "1 test(s) failed by a failed assertion",
+        ["test/unit/test_rules.gd::test_a"],
+    )
+
+
+# ------------------------------------------------------------- the pictures a run keeps
+
+
+def test_two_scenario_paths_never_share_the_name_of_a_kept_screenshot(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """test/sequences/a/b.json and test/sequences/a__b.json are two scenarios. Their parts
+    joined with "__" were one name: the second picture was refused as the first's."""
+    scenarios = ["test/sequences/a/b.json", "test/sequences/a__b.json"]
+    found = _play(tmp_path, monkeypatch, _Game(tmp_path / "shots"), scenarios)
+    assert (found.status, found.problems) == (runner.PASS, [])
+    kept = [Path(shot["path"]) for shot in found.screenshots]
+    assert [path.name for path in kept] == [
+        "test__sequences__a__b__smoke.png",
+        "test__sequences__a~5F~5Fb__smoke.png",
+    ]
+    assert [path.read_text("utf-8") for path in kept] == ["picture 1", "picture 2"]
+    # Wherever an underscore could be taken for part of the "__" between two parts, and
+    # for the mark that says so: no two of these are one name.
+    pairs = [
+        ("a/b.json", "c.png"),
+        ("a__b.json", "c.png"),
+        ("a.json", "b__c.png"),
+        ("a_/b.json", "c.png"),
+        ("a/_b.json", "c.png"),
+        ("a_/_b.json", "c.png"),
+        ("a___b.json", "c.png"),
+        ("a~5F~5Fb.json", "c.png"),
+        ("a~5F/b.json", "c.png"),
+        ("_/a/b.json", "c.png"),
+        ("/a/b.json", "c.png"),
+    ]
+    names = [runtime._kept_name(scenario, picture) for scenario, picture in pairs]
+    assert len(set(names)) == len(pairs), names
+    assert not any(character in name for name in names for character in "/\\:")
+    # A name with an underscore that can be taken for nothing else is the name it was.
+    assert (
+        runtime._kept_name("test/sequences/lamp_walk.json", "lit_1.png")
+        == "test__sequences__lamp_walk__lit_1.png"
+    )
+
+
+class _Retakes(_Game):
+    """A game whose scenario takes smoke.png twice: the second picture is written over
+    the first, and the sequence reports the one file for both steps."""
+
+    def send(self, _root: Path, action: str, args: dict | None = None, **_how: object) -> dict:
+        answer = super().send(_root, action, args, **_how)
+        if action == "input_sequence_status":
+            answer["data"]["results"] = answer["data"]["results"] * 2
+        return answer
+
+
+def test_a_picture_taken_twice_under_one_name_is_one_screenshot(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The second capture replaced the first in the game's folder, and the run counted the
+    one image that was left as two: a profile that asks for two pictures passed on it."""
+    scenario = "test/sequences/smoke.json"
+    found = _play(tmp_path / "one", monkeypatch, _Retakes(tmp_path / "shots"), [scenario])
+    assert (found.status, found.problems) == (runner.PASS, [])
+    (shot,) = found.screenshots
+    (row,) = found.scenarios
+    assert row["screenshots"] == [shot["path"]] and row["screenshots_replaced"] == 1
+    assert found.detail == "1 of 1 scenario(s) passed, 1 screenshot(s) kept"
+    assert [path.name for path in (tmp_path / "one" / "run" / "screenshots").iterdir()] == [
+        "test__sequences__smoke__smoke.png"
+    ]
+    assert shot["sha256"] == runner.sha256_file(Path(shot["path"]))
+    # Two pictures asked for, one image there: not met by naming it twice.
+    monkeypatch.setitem(RUNTIME_POLICY, "screenshots_required", 2)
+    short = _play(tmp_path / "two", monkeypatch, _Retakes(tmp_path / "shots"), [scenario])
+    assert short.status == runner.FAIL
+    assert short.problems == [
+        f"{scenario}: took 1 screenshot(s), the profile asks for 2: a scenario shows what "
+        "it reached; 1 more was written over an earlier one of the same file name"
+    ]
+    assert len(short.screenshots) == 1
+    # A scenario that took one picture once says nothing of the kind.
+    once = _play(tmp_path / "once", monkeypatch, _Game(tmp_path / "shots"), [scenario])
+    assert once.scenarios[0]["screenshots_replaced"] == 0
+    assert once.problems == [
+        f"{scenario}: took 1 screenshot(s), the profile asks for 2: a scenario shows what "
+        "it reached"
+    ]
+
+
+def test_a_run_never_lists_more_pictures_than_its_folder_holds(tmp_path: Path, monkeypatch) -> None:
+    """Two spellings that differ in a capital are two names here and, on a file system
+    that ignores case, one file: the second picture went over the first, whose row went on
+    naming a hash that no file had."""
+    scenarios = ["test/sequences/Smoke.json", "test/sequences/smoke.json"]
+    found = _play(tmp_path, monkeypatch, _Game(tmp_path / "shots"), scenarios)
+    files = list((tmp_path / "run" / "screenshots").iterdir())
+    assert len(found.screenshots) == len(files)
+    for shot in found.screenshots:
+        assert shot["sha256"] == runner.sha256_file(Path(shot["path"]))
+    if len(files) == 2:
+        assert (found.status, found.problems) == (runner.PASS, [])
+    else:
+        assert found.status == runner.FAIL
+        assert found.problems[0] == (
+            "test/sequences/smoke.json: the screenshot smoke.png would replace "
+            "test__sequences__smoke__smoke.png, a file the run folder holds already"
+        )
+        assert Path(found.screenshots[0]["path"]).read_text("utf-8") == "picture 1"

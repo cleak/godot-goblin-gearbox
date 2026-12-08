@@ -37,7 +37,7 @@ In the order `run --full` runs them. `run --changed` leaves out the ones marked 
 |---|---|---|
 | `tools` | yes | Every file under `required_tools` exists; `pwsh`, `git`, `uv` and Godot are found. A missing file fails; a missing program is `tool_error` |
 | `profile` | yes | The profile's SHA-256 is the one given with `--expect-profile` or `VERIFY_PROFILE_SHA256`. With none given it passes and says nothing held it |
-| `check` | yes | `tools/check.ps1 -Report` ran without `-SkipTests`, `-Fix` or `-Path`, and every gate passed: the ones the profile lists, which must be there, and any other gate `check.ps1` ran. A skipped gate counts only for the reason the profile declared (`check.not_applicable`). No report, or one that cannot be read, is `tool_error` |
+| `check` | yes | `tools/check.ps1 -Report` ran without `-SkipTests`, `-Fix` or `-Path`, and every gate passed: the ones the profile lists, which must be there, and any other gate `check.ps1` ran. A skipped gate counts only for the reason the profile declared (`check.not_applicable`). A quick run also lets through a gate that `-Changed` skipped (`pytest` when no kit file changed, `tests` when the change selects no suite): its row says `not_run`, and `check` passing there does not say that every gate ran. A full run fails on the same skip. No report, or one that cannot be read, is `tool_error` |
 | `tests` | yes | Every test function found was run and passed: none `missing`, none `skipped` |
 | `requirements` | yes | The registry holds: [verification.md](verification.md#the-registry) |
 | `protected` | yes | No protected path, section or existing mutant file differs from the parent without authorization |
@@ -56,7 +56,10 @@ required gate through. `tools/verification/profile.json` says which gates are re
 
 A gate that compares with the parent revision (`requirements`, `protected`) is `tool_error`
 when git cannot read a file of that revision. Only git's own answer that the revision holds
-no such file counts as "the parent had none": a first registry, a new file.
+no such file counts as "the parent had none": a first registry, a new file. A registry git
+did read there that is not valid JSON, or does not fit its schema, is not "none" either:
+`requirements` ends `unsupported` and compares nothing, since what the parent checked is not
+known.
 
 ## The report
 
@@ -83,7 +86,10 @@ no such file counts as "the parent had none": a first registry, a new file.
 
 The run folder also holds `artifacts/verify/<run id>/source-manifest.json` (every input file and its SHA-256), the
 report and log of `check.ps1`, the property rows, the mutation report, the game's log and
-its screenshots.
+its screenshots, and `artifacts/verify/<run id>/test-inventory.json`: `counts` and `suites[]`
+as the `tests` gate judged them, in the shape of a [runner report](#runner-reports). The
+report holds the counts alone, and the files that gate read are gone with the next
+`check.ps1`.
 
 ### The source digest
 
@@ -264,10 +270,18 @@ and `end` with every clock, `completed_ticks`, `blocked` and `blocked_reason`, e
 - A clock that moves several steps at once makes a checkpoint or an event late: the schedule
   fails and says which, never a snapshot of the wrong step under the right name, nor an
   input sent after its step.
-- Any end but `passed` releases every held action. So does `input cancel`.
-- One schedule at a time, and it holds its place while its fixture runs. A fixture with a
-  step that may not run runs none of its steps. A schedule cancelled while its fixture runs
-  does not begin.
+- Any end but `passed` releases every held action. So does `input cancel`. A client that
+  gives up on its own schedule cancels it by name (`input_schedule_cancel` with
+  `schedule_id`): when that one is over and another runs, nothing is cancelled or released.
+- One schedule at a time, and it holds its place while its fixture runs. A schedule
+  cancelled while its fixture runs does not begin, and runs none of the fixture's commands
+  that are left. Nor does one begin whose fixture took the whole time limit, which is counted
+  from before the fixture: it sends no input.
+- Before a fixture runs, only its form is checked: each step is `{"action", "args"?}`, and
+  none is an input or a recording command. A fixture that fails this runs none of its steps.
+  Whether a command exists and succeeds is known only when it runs: a fixture whose second
+  command is unknown, or fails, has run its first by then, and what that did stays. The
+  schedule or recording does not begin, and the reply names the command.
 - A schedule on `game_tick` fails when the game takes that clock away
   (`DevTools.unregister_clock`, or the node that had it is gone): `failed`, not `blocked`.
 
@@ -290,12 +304,16 @@ trace keeps), `truncated`, `changed_after_last_step`, `mid_step_inputs`, `addon_
   nothing held. `input clear` first.
 - An input sent after the last recorded step has a `tick` past `ticks`: no step of the trace
   saw it. A replay sends it once its schedule passed, and waits for no step the recording did
-  not have.
-- `changed_after_last_step` is true when the state at `trace-stop` is not that of the last
-  checkpoint although no step ended in between: the clock stood still, and no checkpoint
-  holds how the run ended.
+  not have. One the game refuses (its action is gone) makes the replay `failed`, exit 1.
+- A recording reads the state at the end of every step, whatever `every` says, and keeps the
+  newest reading: the last checkpoint is the state the last step ended with, read then.
+- `changed_after_last_step` is true when the state at `trace-stop` is not the one the last
+  step ended with and no step ended in between: the clock stood still, or the recording was
+  stopped first. No checkpoint holds how the run ended.
 - `trace-stop` fails, and saves no trace, when a checkpoint could not be read (a captured
   node is gone) or the game took away the `game_tick` clock the recording counted on.
+- A trace whose file cannot be written is printed whole to stdout (with `--json`: the reply
+  that holds it), and `trace-stop` exits 2: the game let go of the recording when it answered.
 - An event's `data` shows a long list cut, as a snapshot does; its `digest` is of all of it.
 
 ### What a replay promises
@@ -303,15 +321,18 @@ trace keeps), `truncated`, `changed_after_last_step`, `mid_step_inputs`, `addon_
 | For | Promise |
 |---|---|
 | Rules state: integers, ids, counts, what the game puts in its snapshot | The same inputs on the same steps give the same digest at every checkpoint, on the same engine build. Otherwise the replay names the first step that differs and the paths that differ, or says that the difference lies past where a snapshot cuts a list |
-| Game events | The recorded events come again, in order, with the same data: compared by `digest`, so also past where `data` is shown cut. Those of the steps count, from the first checkpoint to the last on both sides: what the game emits after the schedule ended stands in for nothing. An event the replay emits there beyond the recorded ones is a difference too, unless the trace says `events_complete` false: then the kept events are compared and no more. `events_lost`, exit 3, when the game let go of the replay's first events before they were read (it keeps the newest 1024) |
+| Game events | The recorded events come again, in order, with the same data: compared by `digest`, so also past where `data` is shown cut. Those of the steps count, from the first checkpoint to the last on both sides: what the game emits after the schedule ended stands in for nothing. How many events the steps of a recording had is read from the event cursors of its first and last checkpoint. A trace that keeps them all is whole, also when `events_complete` is false for what came after the last step: an event the replay emits in its steps beyond the recorded ones is a difference too. Of a trace that kept only part, each kept event is compared with the replay's event at the same place in the steps, and no more. `events_lost`, exit 3, when the game let go of an event of the replay's steps before it was read (it keeps the newest 1024); one lost that came after the last step is not asked for |
 | Bodies the physics engine moves | Nothing across engine builds, settings or platforms. A fixed step and a seed do not make physics bitwise equal. Keep positions out of the snapshot and assert them with a range in a sequence |
 | Randomness | Only what the snapshot holds. A game that restores a run in the middle keeps its generator's state there, not the first seed, and keeps gameplay and cosmetic generators apart |
-| Another schema version, engine build or project; a clock the game lacks; a cut-short recording; one with `changed_after_last_step` | `unsupported`, exit 3. Not tried, never reread as something else |
+| Another schema version; another engine or project by name; a clock the game lacks; a cut-short recording; one with `changed_after_last_step` | `unsupported`, exit 3. Not tried, never reread as something else. The engine is told by the version string it reports (`4.7.2-stable (official)`), the project by its configured name. Neither the engine binary nor the project's files are compared: a custom build that reports the same string, or a changed project of the same name, is played. A changed DevTools addon is a note |
 | An input recorded in the middle of a step | A note: nodes that ran later in that step saw it held a step early, which a replay cannot repeat. A client's input never is: the mailbox is read between frames |
 
 A replay that does not match leaves a failure bundle under `artifacts/verify/bundles/`, each
-in a folder of its own: the trace, the schedule sent, the outcome, the first divergence with
-both snapshots, the end of the DevTools log, and a screenshot or the reason there is none.
+in a folder of its own: the trace, the schedule sent, the outcome (every checkpoint the
+replay read), the first divergence, the end of the DevTools log, and a screenshot or the
+reason there is none. Only a state divergence holds both snapshots of the step where the runs
+part. An event divergence holds the two event rows instead, and a schedule that ended before
+a checkpoint has no replay snapshot of that step.
 
 ## Environment variables
 

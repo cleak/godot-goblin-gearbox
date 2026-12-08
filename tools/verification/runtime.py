@@ -5,7 +5,8 @@ Headless tests prove no picture, no shader and no reachable control. `run` start
 project the way an agent's runtime loop does (tools/godot.ps1, a session and a user data
 folder of its own, both thrown away afterwards), runs each scenario (a DevTools sequence
 file: press, wait, assert, screenshot) and copies every screenshot into the run folder
-with its SHA-256.
+with its SHA-256. One image is one screenshot: a picture a scenario took twice under one
+file name is the later one, counted once, and no kept picture is ever written over.
 
 A hash proves which file it is, not that anybody looked: the report lists each picture
 as "inspected": false, and opening them stays the reviewer's job.
@@ -42,6 +43,9 @@ import slot_pool  # noqa: E402
 
 NO_DISPLAY = "no display"
 QUIT_SECONDS = 15.0
+# In one part of a kept screenshot's name, what `_kept_name` writes as "~" and two hex
+# digits: "~", "/" and ":", and an underscore at either end of the part or beside another.
+AMBIGUOUS = re.compile(r"[~/:]|(?<![^_])_|_(?![^_])")
 
 
 @dataclass
@@ -107,15 +111,28 @@ def _wait(root: Path, group: slot_pool.ProcessGroup, seconds: float) -> dict | N
 
 
 def _kept_name(scenario: str, picture: str) -> str:
-    """The file name a scenario's screenshot is kept under: the scenario's whole path,
-    without its ".json", then the picture's own name. test/sequences/a/smoke.json and
-    test/sequences/b/smoke.json both take a smoke.png, and each keeps its own."""
+    """The file name a scenario's screenshot is kept under: the parts of the scenario's
+    path, without its ".json", then the picture's own name, with "__" between them.
+    test/sequences/a/smoke.json and test/sequences/b/smoke.json both take a smoke.png,
+    and each keeps its own. Two paths never share a name: an underscore that could be read
+    as part of a "__" between two parts (at either end of a part, or beside another) is
+    written "~5F", and "~", "/" and ":" as "~7E", "~2F" and "~3A". So a/b.json is kept as
+    a__b__smoke.png and a__b.json as a~5F~5Fb__smoke.png."""
     parts = PurePosixPath(scenario.replace("\\", "/")).with_suffix("").parts
-    return "__".join([*(re.sub("[/:]", "_", part) for part in parts), picture])
+    return "__".join(
+        AMBIGUOUS.sub(lambda mark: f"~{ord(mark.group()):02X}", part) for part in (*parts, picture)
+    )
 
 
 def _run_scenario(root: Path, scenario: str, seconds: float, shots: Path, found: Outcome) -> None:
-    row: dict = {"scenario": scenario, "status": "failed", "message": "", "screenshots": []}
+    row: dict = {
+        "scenario": scenario,
+        "status": "failed",
+        "message": "",
+        "screenshots": [],
+        # Pictures the game wrote over an earlier one of this scenario: they are not kept.
+        "screenshots_replaced": 0,
+    }
     found.scenarios.append(row)
     try:
         steps = devtools.load_sequence(root / scenario)["steps"]
@@ -138,18 +155,33 @@ def _run_scenario(root: Path, scenario: str, seconds: float, shots: Path, found:
     row["completed_steps"] = outcome.get("completed_steps", 0)
     if row["status"] != "passed":
         found.problems.append(f"{scenario}: {row['message']}")
+    taken: set[Path] = set()
     for written in devtools.sequence_screenshots(outcome):
         source = Path(written)
         if not source.is_file():
             found.problems.append(f"{scenario}: the screenshot {source.name} is not on disk")
             continue
+        if source in taken:
+            # This scenario took the file before: the game wrote the later picture over
+            # the earlier one, and the one image that is left is one screenshot.
+            row["screenshots_replaced"] += 1
+            continue
+        taken.add(source)
         target = shots / _kept_name(scenario, source.name)
         kept = {shot["path"]: shot["scenario"] for shot in found.screenshots}
-        other = kept.get(str(target), scenario)
-        if other != scenario:
+        other = kept.get(str(target))
+        if other is not None:
             found.problems.append(
                 f"{scenario}: the screenshot {source.name} would replace the one kept for "
                 f"{other}: both are named {target.name} in the run folder"
+            )
+            continue
+        if target.exists():
+            # Not one of the names above, and one file all the same: a file system that
+            # ignores case, or a folder a run had before. A kept picture is never replaced.
+            found.problems.append(
+                f"{scenario}: the screenshot {source.name} would replace {target.name}, "
+                "a file the run folder holds already"
             )
             continue
         shots.mkdir(parents=True, exist_ok=True)
@@ -266,9 +298,15 @@ def _drive(
     for row in found.scenarios:
         wanted = policy["screenshots_required"]
         if row["status"] == "passed" and len(row["screenshots"]) < wanted:
+            replaced = row["screenshots_replaced"]
             found.problems.append(
                 f"{row['scenario']}: took {len(row['screenshots'])} screenshot(s), the "
                 f"profile asks for {wanted}: a scenario shows what it reached"
+                + (
+                    f"; {replaced} more was written over an earlier one of the same file name"
+                    if replaced
+                    else ""
+                )
             )
     _read_engine_errors(root, group, found)
 

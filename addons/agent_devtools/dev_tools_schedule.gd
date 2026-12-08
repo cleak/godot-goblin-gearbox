@@ -7,7 +7,8 @@ extends RefCounted
 ##   clock        "active_tick" (the default), "physics_tick" or "game_tick": the step count
 ##                the ticks below are measured on (dev_tools_trace.gd names the clocks)
 ##   fixture      commands that set the game up first, {"action", "args"?} each, such as the
-##                game's own "reset"; one that fails stops the schedule before it starts
+##                game's own "reset"; one that fails stops the schedule before it starts,
+##                and what the commands before it did stays (dev_tools_trace.gd)
 ##   events       {"tick", "action", "pressed", "strength"?} each. Ticks count from 1 at the
 ##                moment the schedule begins, which is always between two steps. An event of
 ##                tick k is sent when k - 1 steps are done, at the end of that step: step k
@@ -33,9 +34,12 @@ extends RefCounted
 ## meanwhile, and ends at its timeout if nothing moves.
 ##
 ## A schedule that ends any way but "passed" releases every action DevTools holds, and so
-## does input_schedule_cancel. One schedule runs at a time, and it holds its place from
-## before its fixture runs: a fixture may take frames. One that is cancelled meanwhile, or
-## that DevTools stops under, does not begin. A schedule on "game_tick" fails when the game
+## does input_schedule_cancel. With {"schedule_id"} that command ends that schedule only:
+## when it is not the one that runs, nothing is cancelled and nothing released. One schedule
+## runs at a time, and it holds its place from before its fixture runs: a fixture may take
+## frames. One that is cancelled meanwhile, or that DevTools stops under, does not begin and
+## runs no further command of its fixture; nor does one whose fixture took the whole
+## `timeout`, which is counted from before it. A schedule on "game_tick" fails when the game
 ## takes that clock away: a clock that is gone is not one that stands still.
 ##
 ## Exact for code that reads input in _physics_process or in _input. Code that polls in
@@ -148,12 +152,20 @@ func _cmd_schedule(args: Dictionary) -> Dictionary:
 		# began meanwhile would have the rest of this one's fixture run under it.
 		run.id = "%08x" % (randi() & 0xFFFFFFFF)
 		_starting = run
-		problem = await _trace.begin_at_step_edge(args.get("fixture", []), run.fixture)
+		# Cancelled while a command ran: the place is free, and the rest of the fixture
+		# would run under the schedule that took it.
+		var let_go: Callable = func() -> bool: return not run.cancelled.is_empty()
+		var fixture: Variant = args.get("fixture", [])
+		problem = await _trace.begin_at_step_edge(fixture, run.fixture, let_go)
 		if _starting == run:
 			_starting = null
 		if not run.cancelled.is_empty():
 			# Cancelled, or DevTools stopped: what it would press nothing would release.
 			problem = "The schedule was cancelled before it began: %s" % run.cancelled
+		elif problem.is_empty() and Time.get_ticks_msec() >= run.deadline_msec:
+			# The time it may take is counted from before the fixture: with none left, no
+			# input is sent, and a short schedule does not pass on time it did not have.
+			problem = "The schedule timed out before it began: setting up took the time it may take"
 	if problem.is_empty():
 		# The fixture may have taken the game's clock away with the scene that had it.
 		problem = _trace.step_clock_error(run.clock)
@@ -196,7 +208,16 @@ func _cmd_status(args: Dictionary) -> Dictionary:
 	return DevCommand.reply(running or success, str(status["message"]), status)
 
 
-func _cmd_cancel(_args: Dictionary) -> Dictionary:
+## With "schedule_id", only that schedule is ended: a client that lost track of its own must
+## not end the one another client started since, nor release what that one holds.
+func _cmd_cancel(args: Dictionary) -> Dictionary:
+	var only: String = str(args.get("schedule_id", ""))
+	var current: Run = _run if _run != null else _starting
+	if not only.is_empty() and (current == null or current.id != only):
+		if not _schedules.has(only):
+			return DevCommand.reply(false, "Unknown schedule: '%s'" % only)
+		var ended: String = "Schedule %s is not running: nothing was cancelled" % only
+		return DevCommand.reply(true, ended, _schedules[only])
 	if _run == null:
 		# One that is still running its fixture is not running yet, and never will.
 		cancel("asked by a client")

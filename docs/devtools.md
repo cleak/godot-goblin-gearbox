@@ -136,7 +136,7 @@ A game started with `--headless` needs no display and answers every command but
 | `input schedule <file> [--timeout <s>]` | Runs a tick schedule and waits for the verdict. Prints the digest of each checkpoint |
 | `input cancel` | Ends the running schedule and releases everything simulated |
 | `trace-start [--setup <file>] [--clock <c>] [--every <n>] [--fixture <command>]... [--read ...]...` | Starts recording the inputs DevTools sends, with a snapshot every `<n>` steps. The fixture commands run first |
-| `trace-stop [--output <file>]` | Stops, and saves the trace under `artifacts/traces/`. `--output`: another file under `artifacts/` |
+| `trace-stop [--output <file>]` | Stops, and saves the trace under `artifacts/traces/`. `--output`: another file under `artifacts/`. A trace that cannot be saved is printed whole, and the command exits 2 |
 | `quit [--exit-code <n>]` | Closes the game |
 | `set-state --node <path> --property <name> --value <json>` | Refused unless `devtools/allow_mutation=true`. Prints the value read back; fails when the property kept its old one (read-only, or its setter refused) |
 | `run-method --node <path> --method <name> [--args <json array>]` | Refused unless `devtools/allow_mutation=true`. Then it calls any method of any node; `DevTools` as the target is refused, which stops a slip and nothing else (Safety) |

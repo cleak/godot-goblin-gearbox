@@ -435,3 +435,111 @@ def test_a_classification_git_could_not_check_is_no_pass_and_no_fault(
     assert blind.status == runner.UNSUPPORTED
     assert len(blind.problems) == 1 and "refactor" in blind.problems[0]
     assert runner.verdict([blind]) == (runner.INCONCLUSIVE, 3)
+
+
+def test_a_parent_registry_that_is_no_registry_is_not_taken_for_a_first_one(
+    repo: Path, tmp_path: Path
+) -> None:
+    """Git read the parent's registry, and it does not parse or does not fit its schema.
+    Taken for a parent without one, the rule and the test it held were compared with
+    nothing: the candidate that dropped the test passed."""
+    broken = {
+        '{"schema_version": 1, "requirem': "is not valid JSON: ",
+        '{"schema_version": 1}\n': "does not fit its schema: ",
+    }
+    for index, (text, said) in enumerate(broken.items()):
+        _write(repo, {RULES: SUITE, REGISTRY: text})
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "--quiet", "--amend", "-m", "start")
+        # The candidate takes test_a away from the rule and puts a new test in its place.
+        _write(repo, {RULES: SUITE + TEST_B, REGISTRY: _registry("test_b")})
+        run = _run(repo, tmp_path, folder=tmp_path / f"run{index}")
+        assert runner.file_at(repo, run.parent, REGISTRY) is not None
+        gate = runner.Gate("requirements", True)
+        verify.gate_requirements(run, gate)
+        assert gate.status == runner.UNSUPPORTED, text
+        assert len(gate.problems) == 1, gate.problems
+        assert gate.problems[0].startswith(f"{REGISTRY} of the parent revision {said}"), text
+        assert gate.problems[0].endswith(
+            ": what the parent revision checked is not known, and nothing was compared with it"
+        )
+        # Nothing for the gates after this one to take for a judged registry.
+        assert run.assessment is None
+        assert runner.verdict([gate]) == (runner.INCONCLUSIVE, 3)
+
+
+# ------------------------------------------------------------------- what a run keeps
+
+
+def test_a_run_keeps_the_inventory_its_tests_gate_judged(
+    repo: Path, tmp_path: Path, monkeypatch
+) -> None:
+    """The report holds the counts. The suites and functions behind them stood under
+    artifacts/check/, which the next check clears: two reports could not show that the
+    same functions had run."""
+    results = (
+        '<testsuites><testsuite name="test_rules" package="res://test/unit" tests="1" '
+        'failures="0" errors="0" time="0.1"><testcase name="test_a" time="0.1"/>'
+        "</testsuite></testsuites>\n"
+    )
+    _write(repo, {"artifacts/check/gdunit/report_1/results.xml": results})
+    row = {"name": "tests", "result": "pass", "detail": ""}
+    check = {"gates": [row], "tests": {"runner": "test.ps1", "reports": "artifacts/check/gdunit"}}
+    # What the gate decides by itself, and what a run of it decides: the same.
+    alone = runner.Gate("tests", True)
+    verify.gate_tests(_run(repo, tmp_path, check_report=check), alone)
+    run = _run(repo, tmp_path, check_report=check)
+    monkeypatch.setitem(run.profile.data, "gates", [{"name": "tests", "required": True}])
+    verify.run_gates(run)
+    (gate,) = run.gates
+    assert (gate.status, gate.problems, gate.data) == (runner.PASS, [], alone.data)
+    assert (gate.detail, gate.scope) == (alone.detail, alone.scope)
+    kept = run.folder / verify.INVENTORY_NAME
+    held = json.loads(kept.read_text(encoding="utf-8"))
+    assert held == {"counts": run.inventory["counts"], "suites": run.inventory["suites"]}
+    assert held["suites"] == [
+        {
+            "path": f"res://{RULES}",
+            "selected": True,
+            "reason": "every suite",
+            "reported": True,
+            "cases": {"test_a": "passed"},
+        }
+    ]
+    # Listed with its SHA-256, by the gate and by the report.
+    listed = runner.artifact(repo, kept)
+    assert gate.artifacts == [listed]
+    assert verify.report_document(run, "t0")["artifacts"] == [listed]
+    # The next check takes its own files away. The run's record stays what it was.
+    (repo / "artifacts" / "check" / "gdunit" / "report_1" / "results.xml").unlink()
+    assert runner.artifact(repo, kept) == listed
+    # A record the gate could not read is no inventory, and none is kept.
+    unread = {"gates": [row], "tests": {"runner": "test_shards.py", "report": "none.json"}}
+    blind = _run(repo, tmp_path, folder=tmp_path / "blind", check_report=unread)
+    monkeypatch.setitem(blind.profile.data, "gates", [{"name": "tests", "required": True}])
+    verify.run_gates(blind)
+    assert [gate.status for gate in blind.gates] == [runner.TOOL_ERROR]
+    assert blind.gates[0].artifacts == [] and not (blind.folder / verify.INVENTORY_NAME).exists()
+    # A run folder that takes no file: a pass without its record is no pass, and a failure
+    # stays the failure it was.
+    (tmp_path / "taken").write_text("a file, where the run folder would be", encoding="utf-8")
+    for status in (runner.PASS, runner.FAIL):
+        unkept = _run(repo, tmp_path, folder=tmp_path / "taken", inventory=run.inventory)
+        judged = runner.Gate("tests", True, status)
+        verify.keep_inventory(unkept, judged)
+        assert judged.status == (runner.TOOL_ERROR if status == runner.PASS else runner.FAIL)
+        assert len(judged.problems) == 1 and judged.artifacts == []
+        assert judged.problems[0].startswith("the test inventory could not be kept: ")
+
+
+def test_a_run_that_assessed_no_registry_plays_no_scenario_and_fails_none(
+    repo: Path, tmp_path: Path
+) -> None:
+    """When the requirements gate could not judge, nobody knows which scenarios the registry
+    names. That is no count of zero to fail on: the runtime gate did not run."""
+    run = _run(repo, tmp_path)
+    assert run.assessment is None
+    gate = runner.Gate("runtime", True)
+    verify.gate_runtime(run, gate)
+    assert (gate.status, gate.problems) == (runner.NOT_RUN, [])
+    assert runner.verdict([gate]) == (runner.INCONCLUSIVE, 3)

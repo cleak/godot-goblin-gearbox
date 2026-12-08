@@ -10,28 +10,35 @@ a checkpoint at each recorded step) and compares what comes back:
     diverged             a checkpoint differs. The first one is named, with the paths in
                          the state that differ: where the runs part, not that they did
     events_diverged      the snapshots agree and the game's events do not
-    events_lost          the snapshots agree, and the game let go of the replay's first
-                         events before they were read (it keeps the newest only): they
-                         could not be compared, so it is no match
+    events_lost          the snapshots agree, and the game let go of events of the
+                         replay's steps before they were read (it keeps the newest
+                         only): they could not be compared, so it is no match
     blocked, timed_out,
-    failed               the schedule did not reach its last step, and why
+    failed               the schedule did not reach its last step, and why; or it did,
+                         everything agreed, and the game then refused an input the
+                         recording sent after its last step
     unsupported          this trace cannot be played here, and it is not tried: another
-                         schema version, another engine build, another project, a clock
-                         the game does not have, a recording cut short, or one whose
-                         state changed after its last step. An old trace is never read as
-                         a new one
+                         schema version, another engine or project by name (below), a
+                         clock the game does not have, a recording cut short, or one
+                         whose state changed after its last step. An old trace is never
+                         read as a new one
 
 The events compared are those of the steps: from the first checkpoint to the last one,
 in the recording and in the replay alike. What the game emits once the schedule ended
-cannot stand in for an event that was missing during it. An event compares by its kind
-and by the digest of its whole data; "data" itself shows a long list cut. A trace holds
-every event of its steps unless it says `events_complete` false: an event the replay
-emitted in that span beyond the recorded ones is a difference too ("extra"). Of a trace
-that kept only part, the kept events are compared and no more.
+cannot stand in for an event that was missing during it, and an event the game lost
+that was emitted after the last step is none that was needed. An event compares by its
+kind and by the digest of its whole data; "data" itself shows a long list cut. How many
+events the steps of a recording had is read from the event cursors of its first and its
+last checkpoint. A trace that holds them all is whole, also when it says
+`events_complete` false for what came after the last step: an event the replay emitted
+in that span beyond the recorded ones is a difference too ("extra"). Of a trace that
+kept only part, each kept event is compared with the replay's event at the same place
+in the steps (a trace that lost its first 76 begins at the replay's 77th), and no more.
 
 An input the recording sent after its last step has a tick past the trace's `ticks`. No
 recorded step saw it, so it is no part of the schedule, which would wait for a step the
 recording did not have: it is sent once the schedule passed, as the recording sent it.
+One the game refuses (its action is gone) is said: the replay is then no match.
 
 What "the same" promises. For rules state (integers, ids, counts, what the game puts in
 its snapshot) the digests are equal or the replay diverged. A body the physics engine
@@ -40,10 +47,19 @@ and a game that wants tolerance for positions leaves them out of its snapshot an
 asserts them with a range in a sequence. Seeds belong in the snapshot: a game that
 restores a run in the middle keeps its generator's state there, not the first seed.
 
+What is checked before a trace is played is two names: the version string the engine
+reports ("4.7.2-stable (official)") and the project's configured name. Neither the
+engine binary nor the project's files are compared: a custom build that reports the
+same string, or a changed project of the same name, is played, and what differs shows
+as a divergence or not at all. A changed DevTools addon is a note (`addon_sha256`).
+
 A replay that does not match leaves a failure bundle: a folder with the trace, the
-schedule that was sent, the first divergence, the last agreeing and the first
-disagreeing snapshot of both runs, the end of the DevTools log, and a screenshot when
-the game renders (otherwise the reason there is none).
+schedule that was sent, the outcome (every checkpoint the replay read), the first
+divergence, the end of the DevTools log, and a screenshot when the game renders
+(otherwise the reason there is none). Only a state divergence holds both snapshots of
+the step where the runs part, and names the last step that agreed. An event divergence
+holds the two event rows instead, and a schedule that ended before a checkpoint has no
+replay snapshot of that step.
 """
 
 from __future__ import annotations
@@ -64,6 +80,7 @@ MATCH = "match"
 DIVERGED = "diverged"
 EVENTS_DIVERGED = "events_diverged"
 EVENTS_LOST = "events_lost"
+FAILED = "failed"
 UNSUPPORTED = "unsupported"
 DIFFERENCES_MAX = 20
 LOG_ROWS = 200
@@ -126,7 +143,8 @@ def refusal(trace: dict, game: dict, capabilities: dict) -> str:
     if trace.get("changed_after_last_step"):
         return (
             "the state changed after the last recorded step and no step followed (the "
-            "clock stood still): no checkpoint holds how the run ended"
+            "clock stood still, or the recording was stopped first): no checkpoint holds "
+            "how the run ended"
         )
     return ""
 
@@ -256,6 +274,35 @@ def events_until(events: list[dict], cursor: int) -> list[dict]:
     return [row for row in events if row["sequence"] <= cursor]
 
 
+@dataclass
+class StepEvents:
+    """The game events a trace keeps of its steps, the first checkpoint to the last."""
+
+    kept: list[dict]
+    # How many events of the steps came before the first kept one: the game lets go of
+    # its oldest events, so a trace may begin in the middle.
+    before: int
+    # `kept` is every event of the steps: one more in the replay is a difference.
+    whole: bool
+
+
+def _event_cursor(checkpoint: dict) -> int:
+    return (checkpoint.get("snapshot") or {}).get("event_cursor", 0)
+
+
+def events_of_steps(trace: dict) -> StepEvents:
+    """What `trace` keeps of the events of its steps. The event cursors of its first and
+    its last checkpoint say which events the steps had: a trace that keeps each of them
+    is whole whatever it emitted afterwards, and so is one that does not say
+    `events_complete` false."""
+    rows = sorted(trace["checkpoints"], key=lambda row: row["tick"])
+    first, last = _event_cursor(rows[0]), _event_cursor(rows[-1])
+    kept = [row for row in trace["events"] if first < row["sequence"] <= last]
+    covered = [row["sequence"] for row in kept] == list(range(first + 1, last + 1))
+    before = kept[0]["sequence"] - first - 1 if kept else 0
+    return StepEvents(kept, before, covered or trace.get("events_complete") is not False)
+
+
 def new_bundle_folder(bundles: Path, stem: str) -> Path:
     """Make the folder of one failed replay and return it: the UTC time, a random tail,
     the trace's name. It is never one that exists, so two replays of one trace that fail
@@ -303,10 +350,11 @@ def run(project: Path, trace_path: Path, timeout: float, bundles: Path) -> Resul
             "of a step: nodes that ran later in that step saw them a step early, which a "
             "replay cannot repeat"
         )
-    if trace.get("events_complete") is False:
+    recorded = events_of_steps(trace)
+    if not recorded.whole:
         result.notes.append(
-            f"the trace keeps {len(trace['events'])} game events and the recording had "
-            "more: the others are not compared"
+            f"the trace keeps {len(recorded.kept)} game event(s) of its steps and the "
+            "recording had more: the others are not compared"
         )
     recorded_by = trace.get("addon_sha256", "")
     if recorded_by and recorded_by != devtools.addon_digest(project):
@@ -326,7 +374,7 @@ def run(project: Path, trace_path: Path, timeout: float, bundles: Path) -> Resul
         result.status = status
         result.message = str(reply.get("message", "the schedule did not complete"))
     else:
-        _compare_events(project, trace, result)
+        _compare_events(project, recorded, result)
     if result.status == MATCH:
         steps = result.outcome.get("completed_ticks", 0)
         count = len(trace["checkpoints"])
@@ -336,37 +384,67 @@ def run(project: Path, trace_path: Path, timeout: float, bundles: Path) -> Resul
     if status == "passed":
         # After the bundle, whose screenshot is of the last step. The game is left as the
         # recording left it: a key the recording released at its end is not held here.
-        for row in inputs_after_end(trace):
-            command = "input_press" if row["pressed"] else "input_release"
-            asked = {"action": row["action"], "strength": row["strength"]}
-            devtools.send_command(project, command, asked)
+        refused = _send_inputs_after_end(project, trace)
+        if refused and result.status == MATCH:
+            result.status, result.message = FAILED, refused
+            _leave_bundle(project, trace_path, result, bundles)
+        elif refused:
+            # What the runs parted over stays the verdict: this is said beside it.
+            result.notes.append(refused)
+            document = runner.read_json(Path(result.bundle) / "bundle.json")
+            runner.write_json(
+                Path(result.bundle) / "bundle.json", document | {"notes": result.notes}
+            )
     return result
 
 
-def _compare_events(project: Path, trace: dict, result: Result) -> None:
+def _send_inputs_after_end(project: Path, trace: dict) -> str:
+    """Send the inputs the recording sent after its last step, each of them: "" when the
+    game took them all, else which it refused and why (an action it no longer has)."""
+    refused: list[str] = []
+    for row in inputs_after_end(trace):
+        command = "input_press" if row["pressed"] else "input_release"
+        asked = {"action": row["action"], "strength": row["strength"]}
+        reply = devtools.send_command(project, command, asked)
+        if not reply.get("success", False):
+            what = "press" if row["pressed"] else "release"
+            why = reply.get("message", "no reason given")
+            refused.append(f"the {what} of '{row['action']}': {why}")
+    if not refused:
+        return ""
+    return (
+        "the game refused an input the recording sent after its last step ("
+        + "; ".join(refused)
+        + ")"
+    )
+
+
+def _compare_events(project: Path, recorded: StepEvents, result: Result) -> None:
     taken = result.outcome.get("checkpoints") or [{}]
-    cursor = (taken[0].get("snapshot") or {}).get("event_cursor", 0)
+    begin = _event_cursor(taken[0])
     # The same span on both sides, the first checkpoint to the last: the game goes on
     # after the schedule, and what it emits then is no event of the replay.
-    end = (taken[-1].get("snapshot") or {}).get("event_cursor", cursor)
-    last = max(trace["checkpoints"], key=lambda row: row["tick"])
-    recorded = events_until(trace["events"], last["snapshot"]["event_cursor"])
-    # A trace that says it kept only part of its events is compared as far as it goes.
-    # Any other holds every event of its steps: one more in the replay is a difference.
-    whole = trace.get("events_complete") is not False
-    if not recorded and not whole:
+    end = (taken[-1].get("snapshot") or {}).get("event_cursor", begin)
+    # A trace that kept only part of the events of its steps is compared as far as it
+    # goes. A whole one holds every event of its steps: one more in the replay differs.
+    if not recorded.kept and not recorded.whole:
         return
     # As many as the trace holds: the game reads back no more in one reply than a trace
     # keeps. One more of a whole recording: the event that would be extra.
-    wanted = len(recorded) + (1 if whole else 0)
+    wanted = len(recorded.kept) + (1 if recorded.whole else 0)
     replayed: list[dict] = []
-    after = cursor
-    while len(replayed) < wanted:
+    # Each kept event meets the replay's event at the same place in the steps: a trace
+    # that lost its first events begins as many events into the replay's.
+    after = begin + recorded.before
+    # Nothing is asked once the span is read, or when it is empty: an event the game let
+    # go of that came after the last step is no event that was needed.
+    while len(replayed) < wanted and after < end:
         asked = {"after": after, "limit": wanted - len(replayed)}
         data = devtools.send_command(project, "events", asked).get("data") or {}
         if data.get("gap"):
-            # What came back begins somewhere in the middle: compared with the recording's
-            # first events it would differ, or agree, by chance.
+            # The event right after `after` is gone, and it is one of the steps (`after`
+            # is before `end`): what came back begins somewhere past it, and compared
+            # with the recording's events it would differ, or agree, by chance.
             result.status = EVENTS_LOST
             result.message = (
                 f"the game let go of {data.get('dropped', 'some')} event(s) of the replay "
@@ -374,15 +452,18 @@ def _compare_events(project: Path, trace: dict, result: Result) -> None:
                 "events could not be compared"
             )
             return
-        page = data.get("events", [])
+        rows = data.get("events", [])
+        page = events_until(rows, end)
         replayed += page
         # The game gives no more in one reply than it says ("more"): ask on until the
         # span is read. Every round adds an event, so the loop ends.
-        if not page or page[-1]["sequence"] > end or not data.get("more"):
+        if not page or len(page) < len(rows) or not data.get("more"):
             break
         after = page[-1]["sequence"]
-    odd = compare_events(recorded, events_until(replayed, end), whole)
+    odd = compare_events(recorded.kept, replayed, recorded.whole)
     if odd is not None:
+        # Counted from the first event of the steps, in a trace that begins later too.
+        odd["index"] += recorded.before
         result.status = EVENTS_DIVERGED
         result.first_divergence = odd
         what = (odd["recorded"] or odd["replayed"])["kind"]

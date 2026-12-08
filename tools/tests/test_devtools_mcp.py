@@ -295,6 +295,25 @@ def test_a_started_run_is_ended_when_the_mailbox_takes_no_status_command() -> No
         assert [sent.args[1] for sent in send.call_args_list] == [tool, f"{tool}_status", cleanup]
 
 
+def test_the_schedule_a_tool_call_lost_track_of_is_cancelled_by_its_name() -> None:
+    """Its schedule may be over by then and another client's may run: a cancel that
+    names none ended that one."""
+    refusal = devtools.UsageError("cannot write the mailbox")
+    replies = [
+        {"success": True, "message": "started", "data": {"schedule_id": "run"}},
+        refusal,
+        {"success": True, "message": "Schedule run cancelled", "data": {}},
+    ]
+    with (
+        patch.object(devtools, "send_command", side_effect=replies) as send,
+        patch.object(devtools.time, "sleep"),
+    ):
+        result = call("input_schedule", {"events": [], "timeout": 5})
+    assert result["isError"]
+    cancel = send.call_args_list[-1]
+    assert cancel.args[1:] == ("input_schedule_cancel", {"schedule_id": "run"})
+
+
 def test_input_schedule_waits_for_its_start_as_long_as_it_may_take_and_cancels_after() -> None:
     silence = devtools.NoResponseError("no reply to 'input_schedule' after 120s")
     cancelled = {"success": True, "message": "No schedule is running", "data": {}}

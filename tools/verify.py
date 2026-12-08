@@ -36,8 +36,9 @@ complete, and answers each from what it ran itself, never from what somebody say
 "changed_leaves_out": its last line says it is no verdict.
 
 A run writes artifacts/verify/<run id>/report.json (docs/verification-tools.md lists
-the fields) and prints one row per gate. The parent revision is --parent, else
-$VERIFY_PARENT, else where the branch left the base branch.
+the fields) and prints one row per gate. Beside it, test-inventory.json keeps the suites
+and test functions the `tests` gate judged: the report holds their counts. The parent
+revision is --parent, else $VERIFY_PARENT, else where the branch left the base branch.
 
 Exit codes: 0 every required gate passed. 1 a required gate failed: the product, or a
 policy. 2 usage or configuration: arguments, the profile, the registry. 3 no required
@@ -90,6 +91,7 @@ FULL = "full"
 CHANGED = "changed"
 CHECK_REPORT = "check.json"
 MANIFEST_NAME = "source-manifest.json"
+INVENTORY_NAME = "test-inventory.json"
 PROPERTY_LOGS = "properties"
 MUTATION_REPORT = "mutation.json"
 PROBLEMS_SHOWN = 12
@@ -332,6 +334,26 @@ def _inventory_of_reports(run: Run, reports: Path) -> dict:
     return test_shards.inventory_of_reports(run.config, reports)
 
 
+def keep_inventory(run: Run, gate: runner.Gate) -> None:
+    """Keep the inventory the `tests` gate judged in the run folder, as an artifact of
+    that gate: every suite and every test function, each with how it ended. The report
+    holds the counts alone, and the files the gate read are check.ps1's, gone with its
+    next run: without this, two reports cannot show that the same functions ran. Nothing
+    is kept when the gate read no inventory. What the gate found stands as it is; only a
+    pass whose record could not be written is no pass (tool_error)."""
+    if run.inventory is None:
+        return
+    kept = run.folder / INVENTORY_NAME
+    held = {"counts": run.inventory["counts"], "suites": run.inventory["suites"]}
+    try:
+        runner.write_json(kept, held)
+        gate.artifacts.append(runner.artifact(run.root, kept))
+    except OSError as error:
+        gate.problems.append(f"the test inventory could not be kept: {error.strerror or error}")
+        if gate.status == runner.PASS:
+            gate.status = runner.TOOL_ERROR
+
+
 def gate_requirements(run: Run, gate: runner.Gate) -> None:
     path = run.root / run.profile.data["paths"]["requirements"]
     shown = run.profile.data["paths"]["requirements"]
@@ -347,8 +369,19 @@ def gate_requirements(run: Run, gate: runner.Gate) -> None:
         before = runner.file_at(run.root, run.parent, shown) if run.parent else None
         parent_registry = None
         if before is not None:
-            with contextlib.suppress(runner.UsageError):
+            try:
                 parent_registry = requirements.parse(before, f"{shown} of the parent revision")
+            except runner.UsageError as error:
+                # Git read it, and it is no registry. That is not a parent without one:
+                # judged as a first registry, a dropped rule and a dropped test would pass
+                # unseen. Nothing broke and nothing is the candidate's fault: what the
+                # gate compares with cannot be read here.
+                gate.status = runner.UNSUPPORTED
+                gate.problems.append(
+                    f"{error}: what the parent revision checked is not known, and nothing "
+                    "was compared with it"
+                )
+                return
         run.assessment = requirements.assess(
             run.registry,
             root=run.root,
@@ -683,7 +716,13 @@ def _rules_without_a_mutant(run: Run, mutants: list[mutation.Mutant]) -> list[st
 
 def gate_runtime(run: Run, gate: runner.Gate) -> None:
     policy = run.profile.data["runtime"]
-    scenarios = run.assessment.scenarios if run.assessment else []
+    if run.assessment is None:
+        # No registry was assessed, so nobody knows which scenarios it names: that is no
+        # scenario count to fail on, and nothing to play.
+        gate.status = runner.NOT_RUN
+        gate.detail = "the requirement registry could not be assessed"
+        return
+    scenarios = run.assessment.scenarios
     if len(scenarios) < policy["scenarios_required"]:
         gate.status = runner.FAIL
         gate.problems.append(
@@ -811,6 +850,8 @@ def run_gates(run: Run) -> None:
         print(f"{gate.name} ...", end=" ", flush=True)
         try:
             GATES[entry["name"]](run, gate)
+            if entry["name"] == "tests":
+                keep_inventory(run, gate)
         except runner.UsageError:
             raise
         except (runner.ToolFailure, OSError, KeyError, ValueError) as error:

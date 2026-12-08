@@ -277,6 +277,65 @@ func test_a_recording_on_the_games_clock_fails_when_that_clock_is_removed() -> v
 	assert_str(str(stopped["message"])).starts_with("The game's clock was removed")
 
 
+## Without `every` no checkpoint is read while the recording runs. The one of its last step
+## is still the state that step ended with: read at trace_stop, a change made after the step
+## was taken for the step's own, and a replay compared its step with it.
+func test_a_change_after_the_last_step_is_said_without_periodic_checkpoints() -> void:
+	_dev_tools.start(_session)
+	var watcher: Watcher = _watcher()
+	_dev_tools.register_clock(watcher.game_clock)
+	var args: Dictionary = {
+		"clock": "game_tick", "capture": {"nodes": [{"node": _probe_path, "properties": ["cell"]}]}
+	}
+	await get_tree().process_frame
+	await _dev_tools.execute("trace_start", args)
+	await _steps(3)
+	watcher.frozen = true
+	await _steps(2)
+	await get_tree().process_frame
+	var still: Dictionary = (await _dev_tools.execute("trace_stop"))["data"]
+	assert_int(still["ticks"]).is_greater(0)
+	assert_int(_size(still["checkpoints"])).is_equal(2)
+	assert_int(still["checkpoints"][1]["tick"]).is_equal(still["ticks"])
+	# Nothing changed after the step: the trace can be played.
+	assert_bool(still.get("changed_after_last_step", true)).is_false()
+	watcher.frozen = false
+	await _dev_tools.execute("trace_start", args)
+	await _steps(3)
+	watcher.frozen = true
+	await _steps(2)
+	await get_tree().process_frame
+	_probe.cell = Vector2i(5, 5)
+	var changed: Dictionary = (await _dev_tools.execute("trace_stop"))["data"]
+	assert_int(changed["ticks"]).is_greater(0)
+	assert_bool(changed.get("changed_after_last_step", false)).is_true()
+	# The checkpoint of the last step holds what that step ended with, not the change.
+	var rows: Array = changed["checkpoints"]
+	assert_int(rows.size()).is_equal(2)
+	assert_int(rows[1]["tick"]).is_equal(changed["ticks"])
+	assert_str(str(rows[1]["snapshot"]["digest"])).is_equal(str(rows[0]["snapshot"]["digest"]))
+
+
+## A recording that trace_stop ended while its fixture ran lets go of its place, and another
+## may begin: the commands left of that fixture would set the game up under the second one.
+func test_a_recording_stopped_in_its_fixture_runs_none_of_the_commands_left() -> void:
+	_dev_tools.start(_session)
+	_dev_tools.register_handler("gdunit_slow", _slow)
+	_slow_calls = 0
+	await get_tree().process_frame
+	var slow: Dictionary = {"action": "gdunit_slow"}
+	var replies: Array[Dictionary] = []
+	_send("trace_start", {"fixture": [slow, slow, slow]}, replies)
+	assert_int(_slow_calls).is_equal(1)
+	await _dev_tools.execute("trace_stop")
+	var next: Dictionary = await _dev_tools.execute("trace_start")
+	assert_bool(next["success"]).is_true()
+	await _frames(12)
+	assert_int(replies.size()).is_equal(1)
+	assert_str(str(replies[0]["message"])).is_equal("The recording was stopped before it began")
+	assert_int(_slow_calls).is_equal(1)
+
+
 ## Lets `count` process frames pass.
 func _frames(count: int) -> void:
 	for _frame: int in range(count):

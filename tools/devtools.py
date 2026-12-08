@@ -942,10 +942,12 @@ def _wait_for_result(
         time.sleep(SEQUENCE_POLL_INTERVAL_SECONDS)
 
 
-def _cleanup_after_failure(project_path: Path, action: str, could_not: str) -> None:
+def _cleanup_after_failure(
+    project_path: Path, action: str, could_not: str, args: dict | None = None
+) -> None:
     """Send the command that releases what a failed run held; never hides the failure."""
     try:
-        result = send_command(project_path, action, timeout=5.0)
+        result = send_command(project_path, action, args, timeout=5.0)
     except Exception as error:  # cleanup must not replace the real failure
         print(f"Warning: could not {could_not}: {error}", file=sys.stderr)
         return
@@ -1168,16 +1170,27 @@ def addon_digest(project_path: Path) -> str:
 
 
 def cmd_trace_stop(args: argparse.Namespace, project_path: Path) -> int:
-    """Stop the recording and save the trace under artifacts/."""
+    """Stop the recording and save the trace under artifacts/. The game lets go of a
+    recording when it answers, so a trace that cannot be saved is printed whole to stdout
+    (with --json: the reply that holds it) before the UsageError that says why."""
     target = artifact_file(project_path, args.output, trace_file_name())
     result = send_command(project_path, "trace_stop")
     trace = result.get("data")
     if result.get("success") and isinstance(trace, dict):
-        trace["addon_sha256"] = addon_digest(project_path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        (project_path / "artifacts" / ".gdignore").touch()
-        text = json.dumps(trace, indent=2) + "\n"
-        target = write_trace(target, text, replace=bool(args.output))
+        try:
+            trace["addon_sha256"] = addon_digest(project_path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            (project_path / "artifacts" / ".gdignore").touch()
+            text = json.dumps(trace, indent=2) + "\n"
+            target = write_trace(target, text, replace=bool(args.output))
+        except OSError as error:
+            # What this process read of the reply is the one copy of the recording left.
+            print(json.dumps(result if getattr(args, "json", False) else trace, indent=2))
+            raise UsageError(
+                f"cannot save the trace to {target}: {error.strerror or error}: the "
+                "recording is stopped and the game holds it no more. The whole trace was "
+                "printed to stdout"
+            ) from error
 
     def show(reply: dict) -> None:
         print(f"Trace saved: {target}")
@@ -1186,8 +1199,8 @@ def cmd_trace_stop(args: argparse.Namespace, project_path: Path) -> int:
             print("Warning: the recording filled up; the trace is cut short", file=sys.stderr)
         if trace.get("changed_after_last_step"):
             print(
-                "Warning: the state changed after the last recorded step while the clock stood "
-                "still: a replay refuses this trace",
+                "Warning: the state changed after the last recorded step and no step followed: "
+                "a replay refuses this trace",
                 file=sys.stderr,
             )
         if trace.get("mid_step_inputs"):
@@ -1210,10 +1223,13 @@ def wait_for_schedule_result(project_path: Path, schedule_id: str, timeout: floa
     return _wait_for_result("schedule", schedule_id, timeout, SCHEDULE_TERMINAL_STATUSES, ask)
 
 
-def cancel_schedule_after_failure(project_path: Path) -> None:
+def cancel_schedule_after_failure(project_path: Path, schedule_id: str | None = None) -> None:
     """End a schedule the client gave up on and release what it held; never hides the
-    failure itself."""
-    _cleanup_after_failure(project_path, "input_schedule_cancel", "cancel the schedule")
+    failure itself. `schedule_id` names it: by now it may be over and another client's
+    may run, which the game then leaves alone. Without one (the start went unanswered,
+    so the schedule has no name here) the game ends whichever runs."""
+    named = {"schedule_id": schedule_id} if schedule_id else None
+    _cleanup_after_failure(project_path, "input_schedule_cancel", "cancel the schedule", named)
 
 
 def run_schedule(project_path: Path, schedule: dict, timeout: float) -> dict:
@@ -1245,7 +1261,7 @@ def run_schedule(project_path: Path, schedule: dict, timeout: float) -> dict:
         # The game enforces `timeout`; the margin covers this polling.
         return wait_for_schedule_result(project_path, schedule_id, timeout=timeout + 15.0)
     except (NoResponseError, RuntimeError, UsageError):
-        cancel_schedule_after_failure(project_path)
+        cancel_schedule_after_failure(project_path, schedule_id)
         raise
 
 

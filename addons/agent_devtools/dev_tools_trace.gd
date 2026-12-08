@@ -57,9 +57,13 @@ extends RefCounted
 ## - An input sent after the last recorded step has a "tick" past "ticks": no step of the
 ##   trace saw it. A replay sends it once its last step is read, and waits for no step the
 ##   recording did not have.
-## - "changed_after_last_step" is true when the state at trace_stop is not the one of the
-##   last checkpoint although no step ended in between (the clock stood still): no checkpoint
-##   holds how the run ended, and a replay does not play such a trace.
+## - While it runs, the state is also read at the end of every step, whatever `every` says,
+##   and the newest reading kept: the last checkpoint of a trace is the state its last step
+##   ended with, read then, not what trace_stop found later.
+## - "changed_after_last_step" is true when the state at trace_stop is not the one the last
+##   step ended with and no step ended in between (the clock stood still, or the recording
+##   was stopped first): no checkpoint holds how the run ended, and a replay does not play
+##   such a trace.
 ## - A recording fails, and trace_stop says why, when a checkpoint could not be read (a
 ##   captured node is gone) or the game's clock it counted on was removed.
 ##
@@ -93,6 +97,7 @@ const OUTSIDE_TREE: String = "DevTools is outside the scene tree: no step to cou
 const RECORDING_RUNS: String = "A recording is running: trace_stop ends it"
 const RECORDING_STARTS: String = "A recording is starting: one at a time"
 const STOPPED_STARTING: String = "The recording was stopped before it began"
+const FIXTURE_STOPPED: String = "The fixture was stopped before its last command"
 const CLOCK_LOST: String = "The game's clock was removed"
 
 
@@ -184,10 +189,16 @@ func between_steps() -> bool:
 ## Runs `raw` as a fixture at the edge of a step and returns between two steps: tick 0 is
 ## then the fixture's state and nothing half a step added to it, and tick 1 is the next
 ## whole step. Asked in the middle of a step, it first lets that step end. Returns "" or
-## the fixture's problem; `ran` gets each command that ran. A fixture with a step that may
-## not run runs none of its steps, and nothing begins while a node of the game would run
-## after the end of a step (the top of this file). Call it after attach().
-func begin_at_step_edge(raw: Variant, ran: Array[Dictionary]) -> String:
+## the fixture's problem; `ran` gets each command that ran. A fixture with a malformed step
+## or one a fixture may not run (_fixture_error) runs none of its steps, and nothing begins
+## while a node of the game would run after the end of a step (the top of this file). A
+## command that fails when it runs ends the fixture there: what the commands before it did
+## stays. `stopped` (() -> bool) is asked before each command: true once the caller no longer
+## holds the place it ran the fixture for, and the commands still to come do not run. Call
+## it after attach().
+func begin_at_step_edge(
+	raw: Variant, ran: Array[Dictionary], stopped: Callable = Callable()
+) -> String:
 	var problem: String = _fixture_error(raw)
 	if problem.is_empty():
 		problem = _step_order_error()
@@ -196,7 +207,7 @@ func begin_at_step_edge(raw: Variant, ran: Array[Dictionary]) -> String:
 	if not between_steps():
 		await step_ended
 	var steps: Array = raw
-	problem = await _run_fixture(steps, ran)
+	problem = await _run_fixture(steps, ran, stopped)
 	if problem.is_empty() and not between_steps():
 		await step_ended
 	return problem
@@ -480,7 +491,17 @@ func _checkpoint_recording() -> void:
 		return
 	var every: int = _recording["every"]
 	var ticks: int = _recorded_ticks()
+	var done: int = _recording["done"]
 	_recording["done"] = ticks
+	if ticks == done:
+		# The clock stood still: no step of the recording ended here.
+		return
+	# Read at the end of every step, whatever `every` says, and the last one kept: the
+	# recording may stop after any step, and what trace_stop reads then may be later than
+	# the step's end (_trace_of).
+	var capture: Dictionary = _recording["capture"]
+	var taken: Dictionary = snapshot(capture)
+	_recording["step_end"] = {"tick": ticks, "snapshot": taken}
 	var last: int = _recording["last_checkpoint"]
 	if every <= 0 or ticks == last or ticks % every != 0:
 		return
@@ -489,8 +510,6 @@ func _checkpoint_recording() -> void:
 	if checkpoints.size() >= CHECKPOINTS_MAX:
 		_recording["truncated"] = true
 		return
-	var capture: Dictionary = _recording["capture"]
-	var taken: Dictionary = snapshot(capture)
 	if taken.has("error"):
 		# Without a digest it is no checkpoint, and a trace that holds it cannot be played.
 		_fail_recording("The checkpoint of tick %d could not be read: %s" % [ticks, taken["error"]])
@@ -595,7 +614,10 @@ func _cmd_trace_start(args: Dictionary) -> Dictionary:
 		_starts += 1
 		var mine: int = _starts
 		_starting = mine
-		problem = await begin_at_step_edge(args.get("fixture", []), fixture)
+		# Let go of while a command ran: the rest of the fixture would run under whatever
+		# recording began since.
+		var let_go: Callable = func() -> bool: return _starting != mine
+		problem = await begin_at_step_edge(args.get("fixture", []), fixture, let_go)
 		if _starting == mine:
 			_starting = 0
 		else:
@@ -630,6 +652,8 @@ func _cmd_trace_start(args: Dictionary) -> Dictionary:
 		"last_checkpoint": 0,
 		# The steps that were done at the end of the last one.
 		"done": 0,
+		# The state that step ended with: {"tick", "snapshot"}, read when it ended.
+		"step_end": {"tick": 0, "snapshot": first},
 		"truncated": false,
 		"mid_step_inputs": 0,
 		# Why the recording cannot be played; "" while it can (_fail_recording).
@@ -677,7 +701,17 @@ func _trace_of(recording: Dictionary, ticks: int, ending: Dictionary) -> Diction
 	var truncated: bool = recording["truncated"]
 	var changed: bool = false
 	if ticks != last and checkpoints.size() < CHECKPOINTS_MAX:
-		checkpoints.append({"tick": ticks, "snapshot": ending})
+		# No checkpoint of the last step yet (`every` did not ask for one). A replay reads
+		# at the end of that step, so the checkpoint is what was read there, and a state
+		# that is another one by now is said like a change while the clock stood still.
+		var final: Dictionary = ending
+		var seen: Dictionary = recording["step_end"]
+		if seen["tick"] == ticks:
+			var at_end: Dictionary = seen["snapshot"]
+			changed = at_end.get("digest") != ending["digest"]
+			if at_end.has("digest"):
+				final = at_end
+		checkpoints.append({"tick": ticks, "snapshot": final})
 	elif ticks != last:
 		# No room for the state the recording ended with: a replay would have nothing to
 		# compare its last steps with, and one checkpoint more than a schedule takes.
@@ -717,7 +751,9 @@ func _trace_of(recording: Dictionary, ticks: int, ending: Dictionary) -> Diction
 
 
 ## "" when `raw` is a fixture ({"action", "args"?} each) whose every step may run; else why
-## not. Asked before the first step runs: a fixture that cannot complete changes nothing.
+## not. Asked before the first step runs: a fixture with a malformed step, or with an input
+## or a recording command, changes nothing. It reads the fixture and runs none of it, so it
+## does not know whether a command exists or will succeed (_run_fixture finds out).
 static func _fixture_error(raw: Variant) -> String:
 	if not raw is Array:
 		return "'fixture' must be a list of {action, args}"
@@ -735,9 +771,16 @@ static func _fixture_error(raw: Variant) -> String:
 
 
 ## Runs the commands of a fixture _fixture_error let through, in order, appending each to
-## `ran` as it was run. Returns "" or why the fixture did not complete.
-func _run_fixture(steps: Array, ran: Array[Dictionary]) -> String:
+## `ran` as it was run. Returns "" or why the fixture did not complete: a command that is
+## unknown or fails ends it, and the commands before it are not undone. `stopped` is
+## begin_at_step_edge's: the schedule or recording that let go of its place while a command
+## ran must not run the rest under the one that holds it now.
+func _run_fixture(steps: Array, ran: Array[Dictionary], stopped: Callable) -> String:
 	for entry: Dictionary in steps:
+		if stopped.is_valid():
+			var let_go: bool = stopped.call()
+			if let_go:
+				return FIXTURE_STOPPED
 		var action: String = entry["action"]
 		var args_map: Dictionary = entry.get("args", {})
 		var answer: Dictionary = await _execute.call(action, args_map)

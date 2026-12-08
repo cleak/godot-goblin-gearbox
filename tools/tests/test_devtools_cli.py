@@ -1262,6 +1262,23 @@ def test_a_mailbox_that_takes_no_status_command_still_gets_the_schedule_cancelle
     assert sent_to(send) == asked
 
 
+def test_the_cancel_after_a_lost_schedule_names_that_schedule() -> None:
+    """By the time the client cancels, its schedule may be over and another client's may
+    run: a cancel that names none ended that one, and released what it held."""
+    refusal = devtools.UsageError("cannot write the mailbox")
+    for lost in (refusal, devtools.NoResponseError("no reply to 'input_schedule_status'")):
+        outcome, send = run_schedule_with([SCHEDULE_STARTED, lost, SCHEDULE_CANCELLED])
+        assert outcome is lost
+        cancel = send.call_args_list[-1]
+        assert cancel.args[1:] == ("input_schedule_cancel", {"schedule_id": "run"})
+    # A start that went unanswered gave the schedule no name: the cancel can name none.
+    silence = devtools.NoResponseError("no reply to 'input_schedule' after 120s")
+    _outcome, send = run_schedule_with([silence, SCHEDULE_CANCELLED], 120.0)
+    cancel = send.call_args_list[-1]
+    assert cancel.args[1] == "input_schedule_cancel"
+    assert not (cancel.args[2] if len(cancel.args) > 2 else cancel.kwargs.get("args"))
+
+
 def stop_trace(project: Path, trace: dict, output: str | None = None) -> str:
     """Run `trace-stop` against a game that answers with `trace`; what it printed."""
     reply = {"success": True, "message": "Recording stopped", "data": trace}
@@ -1336,6 +1353,39 @@ def test_a_trace_is_never_saved_through_a_link_that_leaves_artifacts(tmp_path: P
         assert list(elsewhere.iterdir()) == []
     finally:
         unlink_folder(link)
+
+
+def test_a_trace_that_cannot_be_saved_is_not_lost(tmp_path: Path) -> None:
+    """The game lets go of a recording when it answers `trace_stop`: a save that failed
+    after that ended in a traceback, and the recording was nowhere. The whole trace goes
+    to stdout instead, the one copy there is, and the error says so."""
+    project = tmp_path / "game"
+    (project / "artifacts").mkdir(parents=True)
+    trace = {"inputs": ["only"], "ticks": 3}
+    whole = trace | {"addon_sha256": devtools.addon_digest(project)}
+    # A file stands where the folder of the traces would be made, and a folder where
+    # --output names a file: neither save can be written.
+    (project / "artifacts" / devtools.TRACE_FOLDER).write_text("", encoding="utf-8")
+    (project / "artifacts" / "mine.json").mkdir()
+    for output in (None, "artifacts/mine.json"):
+        for as_json in (False, True):
+            reply = {"success": True, "message": "Recording stopped", "data": dict(trace)}
+            out = io.StringIO()
+            with (
+                patch.object(devtools, "send_command", return_value=reply),
+                redirect_stdout(out),
+                pytest.raises(devtools.UsageError) as unsaved,
+            ):
+                devtools.cmd_trace_stop(SimpleNamespace(json=as_json, output=output), project)
+            assert str(unsaved.value).startswith("cannot save the trace to ")
+            assert str(unsaved.value).endswith(
+                ": the recording is stopped and the game holds it no more. The whole trace "
+                "was printed to stdout"
+            )
+            # Nothing else is on stdout: it is the trace, or with --json the reply.
+            printed = json.loads(out.getvalue())
+            assert (printed["data"] if as_json else printed) == whole
+            assert "Trace saved" not in out.getvalue()
 
 
 def test_a_log_row_outside_the_console_code_page_is_printed_not_a_traceback(
