@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "The findings of a read-only critic or runtime reviewer: each one can be reached again",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "reviewer", "role", "candidate", "findings"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "reviewer": {"type": "string", "minLength": 1},
+    "role": {"enum": ["runtime", "visual", "play", "code", "hardener", "verifier"]},
+    "candidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["commit", "source_tree_sha256"],
+      "properties": {
+        "commit": {"type": "string"},
+        "source_tree_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "run_id": {"type": "string"}
+      }
+    },
+    "inspected": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "sha256", "saw"],
+        "properties": {
+          "path": {"type": "string", "minLength": 1},
+          "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+          "saw": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    "keep": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "findings": {"type": "array", "items": {"$ref": "#/$defs/finding"}}
+  },
+  "$defs": {
+    "finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "severity", "title", "why", "requirement", "reproduce", "fix", "status"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$"},
+        "severity": {"enum": ["critical", "high", "medium", "low"]},
+        "title": {"type": "string", "minLength": 1},
+        "why": {"type": "string", "minLength": 1},
+        "requirement": {"type": "string"},
+        "reproduce": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "steps"],
+          "properties": {
+            "kind": {"enum": ["sequence", "schedule", "trace", "test", "file"]},
+            "path": {"type": "string"},
+            "seed": {"type": ["integer", "null"]},
+            "checkpoint": {"type": ["integer", "null"]},
+            "steps": {"type": "string", "minLength": 1}
+          }
+        },
+        "evidence": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "number": {"type": "string"},
+        "fix": {"type": "string", "minLength": 1},
+        "status": {"enum": ["open", "fixed", "partial", "regressed", "refuted", "question"]},
+        "repair": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "commit": {"type": "string"},
+            "test": {"type": "string"},
+            "replayed": {"type": "string"}
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "description": "Reset, two steps right, one up, light the lamp: each input on a named step",
+  "clock": "active_tick",
+  "fixture": [{"action": "reset"}],
+  "events": [
+    {"tick": 1, "action": "move_right", "pressed": true},
+    {"tick": 2, "action": "move_right", "pressed": false},
+    {"tick": 3, "action": "move_right", "pressed": true},
+    {"tick": 4, "action": "move_right", "pressed": false},
+    {"tick": 5, "action": "move_up", "pressed": true},
+    {"tick": 6, "action": "move_up", "pressed": false},
+    {"tick": 7, "action": "interact", "pressed": true},
+    {"tick": 8, "action": "interact", "pressed": false}
+  ],
+  "checkpoints": [0, 1, 3, 5, 7, 8],
+  "capture": {"nodes": [{"node": ".", "properties": ["player_cell", "lit_count"]}]}
+}

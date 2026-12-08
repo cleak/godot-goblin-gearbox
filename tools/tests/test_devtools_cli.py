@@ -75,6 +75,13 @@ EVERY_COMMAND: tuple[list[str], ...] = (
     ["input", "clear"],
     ["input", "list"],
     ["input", "sequence", "steps.json"],
+    ["input", "schedule", "ticks.json"],
+    ["input", "cancel"],
+    ["capabilities"],
+    ["snapshot"],
+    ["events"],
+    ["trace-start"],
+    ["trace-stop"],
 )
 
 

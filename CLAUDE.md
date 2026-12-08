@@ -14,5 +14,8 @@
   They run the project's scripts and tests; `-Fix` and `--fix` rewrite `.gd` files and scene
   uids. Setup, installs, starting the game (with or without `xvfb-run`), `set-state`,
   `run-method` and `devtools.py --project <folder>` still ask.
+- The verdict on a change is `uv run python tools/verify.py run --full`: `docs/verification.md`.
+  `doctor`, `plan`, `report`, `red`, `mutate`, `replay` and `run --changed` are pre-approved.
+  `run --full` starts the game for its rendered scenario, so it asks.
 - MCP is optional; the CLI does the same. To turn it on, copy `tools/mcp/.mcp.json.example` to
   `.mcp.json` at the project root, set `GODOT_AGENT_SESSION` in it, and approve the server.

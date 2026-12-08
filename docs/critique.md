@@ -127,10 +127,33 @@ Capture with: <the runtime loop lines>. Your session: <name>.
 Stop only processes you started. Final message: the whole report.
 ```
 
+## Findings as data
+
+A report a person reads is prose. A finding somebody has to reach again, repair and check
+off is also a row: one JSON file per critic that fits
+`tools/verification/schemas/findings.schema.json`.
+
+| Field | Holds |
+|---|---|
+| `reviewer`, `role`, `candidate` | Who looked, as which critic, at which commit and source digest |
+| `inspected[]` | Each picture opened: its path, its SHA-256, and what was seen in it. A hash alone proves no look |
+| `keep[]` | What is strong and must not break |
+| `findings[].id`, `severity`, `title`, `why` | As above; `number` when one was measured |
+| `findings[].requirement` | The released rule it is about; empty for a finding about feel |
+| `findings[].reproduce` | `kind` (`sequence`, `schedule`, `trace`, `test`, `file`), `path`, `seed`, `checkpoint`, and the `steps` in words |
+| `findings[].fix` | The concrete fix, naming the file |
+| `findings[].status` | `open`, `fixed`, `partial`, `regressed`, `refuted`, or `question` |
+| `findings[].repair` | Once fixed: the `commit`, the `test` that now fails without the fix, and what was `replayed` |
+
+A critic stays read-only: it writes the file under `artifacts/`, and the lead commits the
+merged list. The repair is the implementer's, and the same reproduction closes it:
+[verification-roles.md](verification-roles.md#from-a-finding-to-its-repair).
+
 ## With the kit
 
 - One `GODOT_AGENT_SESSION` per critic: its own mailbox and screenshot folder.
 - One Godot at a time per critic; it quits its game when it is done.
 - A sequence makes a finding repeatable: the steps that reach the moment, an assert, a
-  screenshot. Commands and steps: [devtools.md](devtools.md).
+  screenshot. A tick schedule or a recorded trace does it for a moment that depends on the
+  exact step. Commands and steps: [devtools.md](devtools.md).
 - Two captures of one scene can be compared by number: [assets.md](assets.md).

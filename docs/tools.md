@@ -19,6 +19,19 @@ typed the same in pwsh and in bash, on Windows and on Linux. What differs betwee
   Windows and is `path does not exist` on Linux.
 - `<tests>` on this page is `tests.root` in `kit.json`: `test` unless you changed it.
 
+## verify.py: is it done
+
+`tools/check.ps1` says the gates passed. `tools/verify.py` asks what stands behind them:
+which released rule each test checks, whether the test can fail, whether every test ran, what
+the game looked like played. The workflow: [verification.md](verification.md). Commands,
+fields and what is measured: [verification-tools.md](verification-tools.md).
+
+```sh
+uv run python tools/verify.py doctor
+uv run python tools/verify.py run --changed
+uv run python tools/verify.py run --full
+```
+
 ## check.ps1: every gate
 
 ```sh
@@ -58,6 +71,7 @@ failure never stops the run.
 | `-Path <p>` | Narrows `gdlint` and `typecheck` to a file or folder. Nothing else |
 | `-GateTimeoutSeconds <n>` | Longest one gate may run (900; the CI workflow passes 1800; 0 is no limit). A gate over it is killed with everything it started, listed as `FAIL  timed out after <n> s`, and the check goes on. Two gates report a timeout of their own, as `FAIL  exit <code>: ...`: `typecheck` gets this limit for each Godot it starts (its log says `did not finish in <n> s` or `exit 124`), and `tests` has `-TestTimeoutSeconds` |
 | `-TestTimeoutSeconds <n>` | Passed to `tools/test.ps1` |
+| `-Report <file>` | Also writes the run as one JSON object: the switches, the Godot used, and per gate its command, exit code, result, seconds, detail and log. What is printed and the exit code stay as they are. The file lies inside the project and replaces only a file an earlier `-Report` wrote; anything else is exit 2 before a gate runs. With it the tests leave what ran under `artifacts/check/`. Fields: [verification-tools.md](verification-tools.md#runner-reports) |
 
 Output: one line per gate as it finishes, the output of failing gates only (cut at 200 lines;
 each Godot error once, without its GDScript backtrace), then a table: `Gate`, `Result` (`pass`,
@@ -439,6 +453,14 @@ pwsh ./tools/test.ps1 <tests>/unit/test_<name>.gd
 
 In that order: the suites the diff can affect; exactly the ones named (a file or a folder);
 every suite; one process, with gdUnit4's own log.
+
+`test_shards.py <suite> --case <function>` runs only that test function of one suite (not of
+a suite that also runs inherited tests). `--inventory <file>` also writes what the run found,
+chose and ran as JSON: every suite and test function with its outcome, the reason each
+suite was chosen, every failed case. `test.ps1 -ReportDirectory <folder under artifacts/>`
+puts gdUnit4's reports in a folder it empties first. `tools/verify.py` reads both: a passing
+count says nothing about a test that never ran.
+[verification-tools.md](verification-tools.md#runner-reports)
 
 A path is `res://`, project-relative, or absolute inside the project. Outside it:
 `path is outside the project: <path>`, exit 2 (`test.ps1`: `-Test '<path>' is not a path

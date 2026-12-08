@@ -130,6 +130,13 @@ A game started with `--headless` needs no display and answers every command but
 | `input clear` | Releases everything simulated |
 | `input sequence <file> [--timeout <s>]` | Runs a sequence file and waits for the verdict (60 s of real time). Prints the path of each screenshot it wrote |
 | `call <name> [key=value ...] [--timeout <s>]` | Any command, such as one the game registered. Values are JSON when they parse |
+| `capabilities [--require <a,b>]` | What this game and build support: each clock and feature, and why a missing one is off. `--require`: exit 1 unless every named one is on; an unknown name fails too |
+| `snapshot [--read <node>:<a,b>]...` | Every clock, whether the tree is paused, the event cursor, the state the game registered, the properties asked for, and one digest of state and properties |
+| `events [--after <n>] [--limit <n>]` | The game's own events after a cursor. Warns when older ones are gone |
+| `input schedule <file> [--timeout <s>]` | Runs a tick schedule and waits for the verdict. Prints the digest of each checkpoint |
+| `input cancel` | Ends the running schedule and releases everything simulated |
+| `trace-start [--setup <file>] [--clock <c>] [--every <n>] [--fixture <command>]... [--read ...]...` | Starts recording the inputs DevTools sends, with a snapshot every `<n>` steps. The fixture commands run first |
+| `trace-stop [--output <file>]` | Stops, and saves the trace under `artifacts/traces/`. `--output`: another file under `artifacts/` |
 | `quit [--exit-code <n>]` | Closes the game |
 | `set-state --node <path> --property <name> --value <json>` | Refused unless `devtools/allow_mutation=true`. Prints the value read back; fails when the property kept its old one (read-only, or its setter refused) |
 | `run-method --node <path> --method <name> [--args <json array>]` | Refused unless `devtools/allow_mutation=true`. Then it calls any method of any node; `DevTools` as the target is refused, which stops a slip and nothing else (Safety) |
@@ -213,6 +220,39 @@ failed step releases every held action. For the sample game:
   .:lit_count is 0, expected 5`.
 - There is no repeat: thirty moves are thirty `tap` lines.
 
+## Steps, snapshots, traces
+
+A sequence waits in game time: two runs of it need not press on the same physics step. When
+the step matters (a jump on the last frame of a ledge, a hit and a pause in one tick), name
+it.
+
+```sh
+uv run python tools/devtools.py capabilities
+uv run python tools/devtools.py snapshot --read .:player_cell,lit_count
+uv run python tools/devtools.py input schedule <tests>/sequences/<name>.schedule.json
+uv run python tools/devtools.py trace-start --fixture reset --every 30
+uv run python tools/devtools.py trace-stop
+uv run python tools/verify.py replay --trace artifacts/traces/<name>.json
+```
+
+- Four clocks, never one for another: `physics_tick`, `active_tick` (stands still while the
+  scene tree is paused), `process_frame`, and `game_tick` when the game registered its own.
+  `snapshot` prints them all.
+- A schedule sends each input for a named step and reads each checkpoint after a named
+  step, inside the game: no poll of the mailbox can overshoot. Ticks count from 1 when it
+  begins. The sample: `test/sequences/lamp.schedule.json`.
+- A clock that stands still ends the schedule as `blocked`, with the reason: the tree is
+  paused, or the game's clock stopped at a choice. It never waits in silence and never
+  dismisses a menu. `"on_block": "wait"` waits instead, and reports `blocked` meanwhile.
+- Any end but `passed` releases every held action. So does `input cancel`.
+- `trace-start` to `trace-stop` records what you then do, and `verify.py replay` plays it
+  again and names the first step at which the two runs part.
+- No exact stepping: nothing holds the simulation at the end of a step until released.
+  `capabilities --require exact_step` fails and says so.
+
+Files, fields and what a replay promises:
+[verification-tools.md](verification-tools.md#clocks).
+
 ## JSON values
 
 `equals`, `--value`, `--args` and `key=value` take JSON. A value becomes the type of the
@@ -237,6 +277,14 @@ sent empty, and an `Array[YourClass]` parameter not at all.
 - Keep the state worth asserting as plain properties on named nodes, never a `_name` a script
   may rename. The sample's scene root has `player_cell`, `lit_count` and `paused`.
 - Register a `reset` command, so a sequence starts from a known state.
+- Register what the state is: `DevTools.register_snapshot(callable)`, a function that
+  returns the rules state as a Dictionary, each entity under an id that stays the same from
+  run to run. Looks (a tween, a pulse) stay out. The sample: `scripts/game/dev_commands.gd`.
+- A game with pauses, menus or choices of its own counts its simulation steps and tells
+  DevTools: `DevTools.register_clock(callable)`. A schedule on `game_tick` then knows when
+  the game stands still. DevTools keeps no gameplay clock of its own.
+- Say what the rules did: `DevTools.trace_event("lamp_lit", {"cell": cell})`. A replay
+  compares those rows too. Rules stay pure: the node that calls the rule adds the event.
 - Input arrives as `InputEventAction`: code that polls (`Input.is_action_just_pressed`) and
   code that handles events (`_unhandled_input`) both see it. Code that tests
   `event is InputEventKey` does not: test the action.
@@ -274,7 +322,8 @@ func _on_devtools_spawn(args: Dictionary) -> Dictionary:
   The sample game's `scripts/game/dev_commands.gd` looks it up
   (`get_node_or_null("/root/DevTools")`), so the game also runs with the plugin off.
 - Also there: `DevTools.log_event(category, message, data)`, `DevTools.is_enabled()`,
-  `await DevTools.execute(action, args)`.
+  `await DevTools.execute(action, args)`, and `register_snapshot`, `register_clock` and
+  `trace_event` (Make the game drivable). Each has an `unregister_` twin where it registers.
 
 ## Errors
 
@@ -333,8 +382,10 @@ only. Copy `tools/mcp/.mcp.json.example` to `.mcp.json` at the project root and 
 `GODOT_AGENT_SESSION` in its `env` to the session of the game you start. Tools: `wait`,
 `ping`, `screenshot` (returns the image), `scene_tree`, `get_state`, `set_state`, `run_method`,
 `performance`, `validate_scene`, `validate_all_scenes`, `input_actions`, `input_press`,
-`input_release`, `input_tap`, `input_clear`, `input_sequence` (steps inline), `call`, `logs`,
-`quit`. A failed command, a silent game and a mailbox nobody made or may write come back as
+`input_release`, `input_tap`, `input_clear`, `input_sequence` (steps inline),
+`input_schedule` (the schedule inline), `input_schedule_cancel`, `capabilities`, `snapshot`,
+`events`, `trace_start`, `trace_stop` (returns the trace), `call`, `logs`, `quit`. A failed
+command, a silent game and a mailbox nobody made or may write come back as
 a tool result with `isError`, with the CLI's text; the server keeps running. The example
 file is the same on every system.
 

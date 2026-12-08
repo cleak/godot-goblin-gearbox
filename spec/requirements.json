@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "phase": "P01",
+  "task": "spec/current.md",
+  "change": {
+    "classification": "refactor",
+    "reason": "The sample game's rules are as they were: this change maps them to their tests and adds mutants and a property that prove the tests notice a broken rule."
+  },
+  "requirements": [
+    {
+      "id": "P01-R01",
+      "text": "A move takes the player one cell in the direction asked and counts as one move.",
+      "status": "active",
+      "source": "spec/current.md",
+      "tests": [
+        "test/unit/test_board.gd::test_move_steps_one_cell_and_counts",
+        "test/unit/test_game.gd::test_a_move_action_steps_one_cell"
+      ],
+      "scenarios": ["test/sequences/smoke.json"],
+      "evidence": "sensitivity"
+    },
+    {
+      "id": "P01-R02",
+      "text": "The edge of the board blocks a move: the player stays, and the move is not counted.",
+      "status": "active",
+      "source": "spec/current.md",
+      "tests": ["test/unit/test_board.gd::test_the_edge_blocks_a_move_and_does_not_count_it"],
+      "evidence": "sensitivity"
+    },
+    {
+      "id": "P01-R03",
+      "text": "Interacting toggles the lamp under the player and no other lamp; away from a lamp it does nothing.",
+      "status": "active",
+      "source": "spec/current.md",
+      "tests": [
+        "test/unit/test_board.gd::test_toggle_lights_only_the_lamp_under_the_player",
+        "test/unit/test_board.gd::test_toggle_away_from_a_lamp_does_nothing"
+      ],
+      "scenarios": ["test/sequences/smoke.json"],
+      "evidence": "sensitivity"
+    },
+    {
+      "id": "P01-R04",
+      "text": "The board is all lit when every lamp is lit, and not before.",
+      "status": "active",
+      "source": "spec/current.md",
+      "tests": ["test/unit/test_board.gd::test_all_lit_needs_every_lamp"],
+      "evidence": "sensitivity"
+    },
+    {
+      "id": "P01-R05",
+      "text": "While the game is paused no move reaches the board.",
+      "status": "active",
+      "source": "spec/current.md",
+      "tests": ["test/unit/test_game.gd::test_pause_blocks_moves_until_resumed"],
+      "scenarios": ["test/sequences/smoke.json"],
+      "evidence": "sensitivity"
+    }
+  ],
+  "supersessions": [],
+  "properties": [
+    {
+      "id": "board-walk",
+      "test": "test/property/test_board_properties.gd::test_no_walk_leaves_the_board_or_miscounts",
+      "requirements": ["P01-R01", "P01-R02"]
+    }
+  ]
+}

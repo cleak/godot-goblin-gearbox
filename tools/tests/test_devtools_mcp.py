@@ -80,10 +80,11 @@ class ProtocolTests(unittest.TestCase):
             self.assertTrue(tool["description"])
 
     def test_every_addon_command_is_reachable_as_a_tool(self) -> None:
-        sent = {tool.action for tool in server.TOOLS if tool.action} | {"input_sequence"}
-        polled_by_input_sequence = {"input_sequence_status"}
-        self.assertGreaterEqual(len(addon_commands()), 17)
-        self.assertEqual(addon_commands() - sent, polled_by_input_sequence)
+        waited_for = {"input_sequence", "input_schedule"}
+        sent = {tool.action for tool in server.TOOLS if tool.action} | waited_for
+        polled_by_those = {"input_sequence_status", "input_schedule_status"}
+        self.assertGreaterEqual(len(addon_commands()), 25)
+        self.assertEqual(addon_commands() - sent, polled_by_those)
         self.assertEqual(sent - addon_commands(), set())
 
     def test_malformed_calls_are_protocol_errors_and_send_nothing(self) -> None:

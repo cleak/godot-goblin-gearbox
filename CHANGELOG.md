@@ -2,6 +2,42 @@
 
 ## Unreleased
 
+Verification, profile B1: a change is done when its behaviour, its regressions and its
+evidence pass checks tied to the source tree they ran on. Godot 4.7.2, gdUnit4 6.2.2, as
+before; no new dependency. `docs/verification.md`, `docs/verification-tools.md`,
+`docs/verification-roles.md`.
+
+- **verify.py.** `tools/verify.py run --full` runs the unweakened `check.ps1` once and, on
+  top of it: every test function found was run and passed; the requirement registry
+  (`spec/requirements.json`) holds, and no rule or test of the parent revision was dropped
+  without a supersession; no gate, threshold or instruction file changed without the owner's
+  authorization; each new test failed on the parent revision by a failed assertion (a parse
+  error is no red); the promised seeded properties ran inside their bounds; the controlled
+  mutants (`<tests>/mutations/`) were killed, in a copy of the candidate; the scenarios
+  passed in a rendered game with ordinary input, with a screenshot. The report
+  (`artifacts/verify/<run id>/report.json`) names the candidate commit, the SHA-256 of
+  every input file, the Godot binary and the profile. `report` refuses it once the tree
+  moved. Also `doctor`, `plan`, `red`, `mutate`, `replay`, `run --changed`. Exit 0 passed,
+  1 failed, 2 usage, 3 could not be judged.
+- **What is not measured says so.** Line and branch coverage and CRAP are `unsupported` in
+  this profile, never a number. Complexity (`gdradon cc`) is advice, and a file the tool
+  cannot read is unmeasured, not simple. Exact stepping is unsupported.
+- **check.ps1 -Report**, **test.ps1 -ReportDirectory**, **test_shards.py --inventory** and
+  **--case**: the run as JSON (per gate its command, exit code, result and log; per suite
+  and test function what was found, chosen and run, and why). What is printed and the exit
+  codes are as before.
+- **DevTools.** `capabilities` (what this game and build support, and why not);
+  `snapshot` (four named clocks, the state the game registered, one digest); `events` (the
+  game's own events after a cursor, with the count of what a slow reader lost);
+  `input schedule` (inputs for named simulation steps and checkpoints after named steps,
+  read inside the game; a clock that stands still ends it as `blocked`, with the reason);
+  `trace-start` and `trace-stop` (a recording `verify.py replay` plays again, naming the
+  first step that differs). A game adds `DevTools.register_snapshot`, `register_clock` and
+  `trace_event`. The same as MCP tools.
+- **The sample game** carries the pattern: `spec/`, a property test, mutants, a tick
+  schedule, and a snapshot of its board.
+- **AGENTS.md.** A `Verified workflow (default)` section, and `Done (default)` asks for the
+  verifier's report. Both are the owner's to confirm, as every `(default)` section is.
 - **Slop.** `docs/slop.md`: everything that moves, glows, takes a colour or says something
   answers an event, a state the player must notice now, or a choice written down for this game
   (its fiction or reference). It gives the smells by area, each with a fix and an example.

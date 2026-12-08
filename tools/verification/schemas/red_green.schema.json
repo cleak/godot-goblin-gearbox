@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "A red-green record: one test run on the parent revision, and what it is bound to",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "kind",
+    "requirement",
+    "test",
+    "parent_commit",
+    "test_function_sha256",
+    "support_sha256",
+    "expect",
+    "red",
+    "captured_at",
+    "chronology",
+    "production_changed_at_capture",
+    "candidate_commit",
+    "source_tree_sha256"
+  ],
+  "properties": {
+    "schema_version": {"const": 1},
+    "kind": {"const": "red_green"},
+    "requirement": {"type": "string", "minLength": 1},
+    "test": {"type": "string", "pattern": "^[^:]+\\.gd::test_[A-Za-z0-9_]+$"},
+    "parent_commit": {"type": "string", "pattern": "^[0-9a-f]{40,64}$"},
+    "test_function_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "support_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "expect": {"type": "string"},
+    "red": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "qualifies",
+        "outcome",
+        "reason",
+        "signature",
+        "command",
+        "exit_code",
+        "started",
+        "ended",
+        "seconds"
+      ],
+      "properties": {
+        "qualifies": {"type": "boolean"},
+        "outcome": {"type": "string", "minLength": 1},
+        "reason": {"type": "string"},
+        "signature": {"type": "array", "items": {"type": "string"}},
+        "command": {"type": "array", "items": {"type": "string"}},
+        "exit_code": {"type": ["integer", "null"]},
+        "started": {"type": "string"},
+        "ended": {"type": "string"},
+        "seconds": {"type": "number"}
+      }
+    },
+    "captured_at": {"type": "string", "minLength": 1},
+    "first_captured_at": {"type": "string", "minLength": 1},
+    "chronology": {"enum": ["before_implementation", "after_implementation"]},
+    "production_changed_at_capture": {"type": "array", "items": {"type": "string"}},
+    "candidate_commit": {"type": "string"},
+    "source_tree_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+  }
+}

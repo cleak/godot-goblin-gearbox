@@ -1,0 +1,1466 @@
+"""tools/verification: the rules a verdict is held to, each with the case it must refuse.
+
+No Godot starts here: tools/tests/test_verify_godot.py runs the same rules against one.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+TOOLS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(TOOLS))
+sys.path.insert(0, str(TOOLS / "ci"))
+import kit_config  # noqa: E402
+import suite_inventory  # noqa: E402
+import verify  # noqa: E402
+from verification import (  # noqa: E402
+    metrics,
+    mutation,
+    properties,
+    red_green,
+    replay,
+    requirements,
+    runner,
+    schema,
+)
+
+REPO = TOOLS.parent
+SUITE = "extends GdUnitTestSuite\n\n\nfunc test_a() -> void:\n\tassert_bool(true).is_true()\n"
+SHA = "a" * 64
+
+
+def _git(root: Path, *args: str) -> None:
+    identity = ["-c", "user.name=Kit Test", "-c", "user.email=kit@example.invalid"]
+    done = subprocess.run(
+        ["git", *identity, *args], cwd=root, capture_output=True, text=True, check=False
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def _write(root: Path, files: dict[str, str]) -> None:
+    for name, text in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8", newline="\n")
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    """A git repository with one commit on main: a script, a suite, a settings file."""
+    root = tmp_path / "game"
+    _write(
+        root,
+        {
+            "project.godot": "[application]\nname=1\n\n[debug]\nstrict=2\n\n[input]\nkeys=3\n",
+            "kit.json": "{}\n",
+            "scripts/core/rules.gd": "extends RefCounted\n\n\nfunc one() -> int:\n\treturn 1\n",
+            "test/unit/test_rules.gd": SUITE,
+            "test/mutations/rules.json": '{"schema_version": 1, "mutants": []}\n',
+            ".gitignore": "/artifacts/\n.godot/\n",
+        },
+    )
+    _git(root, "init", "--quiet", "--initial-branch=main")
+    _git(root, "add", "-A")
+    _git(root, "commit", "--quiet", "-m", "start")
+    return root
+
+
+# ------------------------------------------------------------------------- schema
+
+
+def test_every_shipped_schema_uses_only_keywords_the_validator_checks() -> None:
+    names = sorted(path.name.removesuffix(".schema.json") for path in schema.SCHEMAS.glob("*.json"))
+    assert names == [
+        "authorization",
+        "findings",
+        "mutations",
+        "profile",
+        "property_run",
+        "red_green",
+        "report",
+        "requirements",
+        "schedule",
+        "trace",
+    ]
+    for name in names:
+        # Walks the whole schema: an unknown keyword raises, wherever it hides.
+        _walk(schema.load(name), schema.load(name))
+
+
+def _walk(node: object, root: dict) -> None:
+    if isinstance(node, list):
+        for item in node:
+            _walk(item, root)
+    if not isinstance(node, dict):
+        return
+    if any(key in schema.KEYWORDS for key in node):
+        schema._check(
+            None, {key: value for key, value in node.items() if key != "$ref"}, root, "", []
+        )
+    for key, value in node.items():
+        if key in ("properties", "$defs"):
+            for child in value.values():
+                _walk(child, root)
+        elif key in ("items", "additionalProperties", "anyOf"):
+            _walk(value, root)
+
+
+def test_a_schema_keyword_nobody_checks_is_an_error_not_a_pass() -> None:
+    with pytest.raises(schema.SchemaError, match="does not check: format"):
+        schema._check("x", {"type": "string", "format": "date"}, {}, "", [])
+    with pytest.raises(schema.SchemaError, match="cannot follow"):
+        schema._check("x", {"$ref": "other.json#/x"}, {}, "", [])
+
+
+def test_the_shipped_profile_and_the_sample_registry_fit_their_schemas() -> None:
+    assert runner.load_profile(REPO).data["profile"] == "B1"
+    registry = requirements.load(REPO / "spec" / "requirements.json")
+    assert registry is not None and len(registry["requirements"]) == 5
+    document = json.loads((REPO / "test" / "mutations" / "board.json").read_text("utf-8"))
+    assert schema.problems(document, "mutations") == []
+    schedule = json.loads((REPO / "test" / "sequences" / "lamp.schedule.json").read_text("utf-8"))
+    assert schema.problems(schedule, "schedule") == []
+    assert schema.problems(schedule | {"events": [{"tick": 0}]}, "schedule") == [
+        "events[0]: missing 'action'",
+        "events[0]: missing 'pressed'",
+        "events[0].tick: must be 1 or more, got 0",
+    ]
+
+
+def test_schema_problems_name_the_place_and_the_rule() -> None:
+    registry = {
+        "schema_version": 1,
+        "phase": "P01",
+        "task": "spec/current.md",
+        "change": {"classification": "rewrite", "reason": "x"},
+        "requirements": [
+            {
+                "id": "P01-R01",
+                "text": "t",
+                "status": "active",
+                "source": "s",
+                "tests": ["test_x.gd"],
+                "evidence": "red_green",
+                "extra": True,
+            }
+        ],
+    }
+    found = schema.problems(registry, "requirements")
+    assert any(line.startswith("change.classification: must be one of") for line in found)
+    assert "requirements[0]: unknown key 'extra'" in found
+    assert any(
+        line.startswith("requirements[0].tests[0]: 'test_x.gd' does not match") for line in found
+    )
+    assert schema.problems(True, "requirements") == ["the document: must be object, got true"]
+    # In JSON true is no number.
+    assert schema.problems({"schema_version": True}, "report")[0].startswith(
+        "the document: missing"
+    )
+
+
+# ----------------------------------------------------------------------- identity
+
+
+def test_globs_stay_in_a_folder_unless_they_say_otherwise() -> None:
+    assert runner.matches("tools/ci/x.py", ["tools/**"])
+    assert runner.matches("tools/x.py", ["tools/**"])
+    assert not runner.matches("tools2/x.py", ["tools/**"])
+    assert runner.matches("scripts/core/a.gd", ["scripts/**/*.gd"])
+    assert runner.matches("scripts/a.gd", ["scripts/**/*.gd"])
+    assert not runner.matches("scripts/a.gdshader", ["scripts/**/*.gd"])
+    assert runner.matches("AGENTS.md", ["AGENTS.md"]) and not runner.matches(
+        "docs/AGENTS.md", ["AGENTS.md"]
+    )
+    assert not runner.matches("a/b.gd", ["*.gd"])
+
+
+def test_the_digest_follows_every_input_and_no_output(repo: Path) -> None:
+    first = runner.source_manifest(repo)
+    assert sorted(first) == [
+        ".gitignore",
+        "kit.json",
+        "project.godot",
+        "scripts/core/rules.gd",
+        "test/mutations/rules.json",
+        "test/unit/test_rules.gd",
+    ]
+    # Reports, caches and the import folder are outputs: they never move the digest.
+    _write(
+        repo,
+        {"artifacts/verify/x/report.json": "{}", ".godot/cache": "x", "a/__pycache__/b.pyc": "x"},
+    )
+    assert runner.digest(runner.source_manifest(repo)) == runner.digest(first)
+    # An untracked script is an input all the same.
+    _write(repo, {"scripts/new.gd": "extends Node\n"})
+    assert "scripts/new.gd" in runner.source_manifest(repo)
+    assert runner.digest(runner.source_manifest(repo)) != runner.digest(first)
+    (repo / "scripts" / "new.gd").unlink()
+    # One byte of one tracked file moves it, and a deleted file is no input any more.
+    (repo / "scripts" / "core" / "rules.gd").write_bytes(b"extends RefCounted\r\n")
+    assert runner.digest(runner.source_manifest(repo)) != runner.digest(first)
+    (repo / "scripts" / "core" / "rules.gd").unlink()
+    assert "scripts/core/rules.gd" not in runner.source_manifest(repo)
+
+
+def test_without_git_the_fixed_outputs_still_stay_out(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        {"a.gd": "x", "artifacts/r.json": "{}", ".godot/c": "x", ".venv/p": "x", "b/c.gd": "y"},
+    )
+    # Not a repository (and none above it that would list these): every file but outputs.
+    if runner.git(tmp_path, "rev-parse", "--show-toplevel") is None:
+        assert runner.source_files(tmp_path) == ["a.gd", "b/c.gd"]
+
+
+def test_the_digest_is_of_paths_and_bytes_in_byte_order() -> None:
+    manifest = {"b": "2" * 64, "a": "1" * 64}
+    expected = runner.sha256_bytes(f"a\0{'1' * 64}\nb\0{'2' * 64}\n".encode())
+    assert runner.digest(manifest) == expected
+    assert runner.digest({"a": "1" * 64}) != expected
+
+
+def test_the_parent_is_the_named_revision_or_where_the_branch_left_main(repo: Path) -> None:
+    start = runner.head_commit(repo)
+    assert runner.resolve_parent(repo, env={}) == start
+    _git(repo, "checkout", "--quiet", "-b", "work")
+    _write(repo, {"scripts/core/rules.gd": "extends RefCounted\n"})
+    _git(repo, "commit", "--quiet", "-am", "work")
+    assert runner.resolve_parent(repo, env={}) == start
+    assert runner.resolve_parent(repo, "HEAD", env={}) == runner.head_commit(repo)
+    assert runner.resolve_parent(repo, env={runner.PARENT_VARIABLE: "main"}) == start
+    with pytest.raises(runner.UsageError, match="names no commit"):
+        runner.resolve_parent(repo, "no-such-branch", env={})
+    assert runner.changed_since(repo, start) == ["scripts/core/rules.gd"]
+    assert runner.file_at(repo, start, "kit.json") == b"{}\n"
+    assert runner.file_at(repo, start, "nope.txt") is None
+
+
+def test_a_run_id_is_a_safe_folder_name() -> None:
+    assert runner.new_run_id({runner.RUN_ID_VARIABLE: "pair-3.attempt_2"}) == "pair-3.attempt_2"
+    with pytest.raises(runner.UsageError, match="letters, digits"):
+        runner.new_run_id({runner.RUN_ID_VARIABLE: "../escape"})
+    assert runner.RUN_ID.match(runner.new_run_id({}))
+    assert runner.new_run_id({}) != runner.new_run_id({})
+
+
+def test_the_verdict_fails_on_a_failure_and_is_inconclusive_on_anything_unjudged() -> None:
+    def gates(*statuses: str, required: bool = True) -> list[runner.Gate]:
+        return [runner.Gate(f"g{index}", required, status) for index, status in enumerate(statuses)]
+
+    assert runner.verdict(gates(runner.PASS, runner.NOT_APPLICABLE)) == (runner.PASS, 0)
+    assert runner.verdict(gates(runner.PASS, runner.FAIL, runner.TOOL_ERROR)) == (runner.FAIL, 1)
+    # A required gate that was skipped, could not be measured or broke is never a pass.
+    for unjudged in (runner.NOT_RUN, runner.UNSUPPORTED, runner.TOOL_ERROR):
+        assert runner.verdict(gates(runner.PASS, unjudged)) == (runner.INCONCLUSIVE, 3)
+    # Advice does not decide.
+    advice = gates(runner.FAIL, runner.UNSUPPORTED, required=False)
+    assert runner.verdict(gates(runner.PASS) + advice) == (runner.PASS, 0)
+
+
+# ---------------------------------------------------------------------- inventory
+
+
+def _inventory(root: Path, outcomes: dict, selected: list[str] | None = None) -> dict:
+    config = kit_config.load(root)
+    suites = ["res://test/unit/test_rules.gd"]
+    chosen = dict.fromkeys(suites if selected is None else selected, "every suite")
+    return suite_inventory.build(config, suites, chosen, outcomes)
+
+
+def test_a_test_that_was_found_and_never_ran_fails_certification(repo: Path) -> None:
+    _write(repo, {"test/unit/test_rules.gd": SUITE + "\n\nfunc test_b() -> void:\n\tpass\n"})
+    ran_one = _inventory(repo, {"res://test/unit/test_rules.gd": {"test_a": "passed"}})
+    assert ran_one["counts"]["discovered"]["cases"] == 2
+    assert ran_one["counts"]["executed"]["cases"] == 1
+    assert suite_inventory.problems(ran_one, every_suite=True) == [
+        "res://test/unit/test_rules.gd::test_b: missing"
+    ]
+    both = {"test_a": "passed", "test_b": "passed"}
+    assert (
+        suite_inventory.problems(
+            _inventory(repo, {"res://test/unit/test_rules.gd": both}), every_suite=True
+        )
+        == []
+    )
+    skipped = {"test_a": "passed", "test_b": "skipped"}
+    found = suite_inventory.problems(
+        _inventory(repo, {"res://test/unit/test_rules.gd": skipped}), every_suite=True
+    )
+    assert found == ["res://test/unit/test_rules.gd::test_b: skipped"]
+
+
+def test_zero_tests_and_a_suite_that_never_reported_fail_certification(repo: Path) -> None:
+    silent = _inventory(repo, {})
+    found = suite_inventory.problems(silent, every_suite=True)
+    assert found[0] == "no test case ran"
+    assert (
+        "res://test/unit/test_rules.gd: never reported (it did not load, or ran no test)" in found
+    )
+    # A full run that left a suite out did not run every suite.
+    left_out = _inventory(repo, {}, selected=[])
+    assert "res://test/unit/test_rules.gd: not run (not selected)" in suite_inventory.problems(
+        left_out, every_suite=True
+    )
+    # A suite with no test function is no proof of anything.
+    _write(repo, {"test/unit/test_rules.gd": "extends GdUnitTestSuite\n"})
+    empty = _inventory(repo, {"res://test/unit/test_rules.gd": {}})
+    assert (
+        "res://test/unit/test_rules.gd: a suite with no test function"
+        in suite_inventory.problems(empty, every_suite=True)
+    )
+
+
+def test_a_parameterized_function_takes_its_worst_case() -> None:
+    assert suite_inventory.worst("passed", "failed") == "failed"
+    assert suite_inventory.worst("error", "failed") == "error"
+    assert suite_inventory.worst("skipped", "passed") == "skipped"
+
+
+# ------------------------------------------------------------------- requirements
+
+
+def _registry(**overrides: object) -> dict:
+    registry: dict = {
+        "schema_version": 1,
+        "phase": "P01",
+        "task": "spec/current.md",
+        "change": {"classification": "behavior", "reason": "adds a rule"},
+        "requirements": [
+            {
+                "id": "P01-R01",
+                "text": "one is one",
+                "status": "active",
+                "source": "spec/current.md",
+                "tests": ["test/unit/test_rules.gd::test_a"],
+                "evidence": "red_green",
+            }
+        ],
+        "supersessions": [],
+    }
+    registry.update(overrides)
+    return registry
+
+
+def _assess(
+    repo: Path, registry: dict, parent: dict | None = None, **options: object
+) -> requirements.Assessment:
+    _write(
+        repo,
+        {"spec/current.md": "- P01-R01: one is one\n"}
+        if not (repo / "spec" / "current.md").is_file()
+        else {},
+    )
+    settings: dict = {
+        "root": repo,
+        "pattern": "^P[0-9]{2}-R[0-9]{2}$",
+        "test_root": "test",
+        "parent": parent,
+        "parent_file": lambda name: runner.file_at(repo, "HEAD", name),
+        "changed": [],
+        "inventory": None,
+        "every_test": True,
+    }
+    settings.update(options)
+    return requirements.assess(registry, **settings)
+
+
+def test_a_registry_that_holds_has_no_problem_and_lists_its_new_tests(repo: Path) -> None:
+    found = _assess(repo, _registry())
+    assert found.problems == []
+    assert [(link.requirement, link.test) for link in found.new_links] == [
+        ("P01-R01", "test/unit/test_rules.gd::test_a")
+    ]
+    assert found.counts["active"] == 1 and found.counts["new_tests"] == 1
+    assert len(found.spec_sha256) == 64
+    # The same registry in the parent: nothing is new, so a behaviour change adds nothing.
+    again = _assess(repo, _registry(), parent=_registry())
+    assert again.new_links == []
+    assert any("classified 'behavior' and adds no test" in line for line in again.problems)
+
+
+def test_every_released_id_is_registered_and_every_test_exists(repo: Path) -> None:
+    _write(repo, {"spec/current.md": "- P01-R01: one\n- P01-R02: two (see XP01-R09x, not an id)\n"})
+    found = _assess(repo, _registry())
+    assert found.problems == ["P01-R02: named in spec/current.md and not registered"]
+    missing = _registry()
+    missing["requirements"][0]["tests"] = [
+        "test/unit/test_rules.gd::test_gone",
+        "test/unit/nope.gd::test_a",
+    ]
+    lines = _assess(repo, missing).problems
+    assert "P01-R01: test/unit/test_rules.gd has no test function test_gone" in lines
+    assert "P01-R01: test/unit/nope.gd does not exist" in lines
+    bare = _registry()
+    bare["requirements"][0]["tests"] = []
+    assert "P01-R01: an active requirement with no test" in _assess(repo, bare).problems
+    odd = _registry()
+    odd["requirements"].append(dict(odd["requirements"][0], id="R-1"))
+    assert any(line.startswith("R-1: not a requirement id") for line in _assess(repo, odd).problems)
+
+
+def test_a_linked_test_must_have_run_and_passed(repo: Path) -> None:
+    failed = _inventory(repo, {"res://test/unit/test_rules.gd": {"test_a": "failed"}})
+    found = _assess(repo, _registry(), inventory=failed)
+    assert "P01-R01: test/unit/test_rules.gd::test_a is 'failed' in this run" in found.problems
+    passed = _inventory(repo, {"res://test/unit/test_rules.gd": {"test_a": "passed"}})
+    assert _assess(repo, _registry(), inventory=passed).problems == []
+    # A quick run that did not select the suite says so and does not fail on it.
+    unselected = _inventory(repo, {}, selected=[])
+    quick = _assess(repo, _registry(), inventory=unselected, every_test=False)
+    assert quick.problems == [] and "was not selected" in quick.notes[0]
+    assert _assess(repo, _registry(), inventory=unselected).problems != []
+
+
+def test_deleting_a_rule_or_its_test_fails_and_superseding_it_does_not(repo: Path) -> None:
+    parent = _registry()
+    gone = _registry(requirements=[])
+    gone["change"]["classification"] = "refactor"
+    assert any(
+        "active in the parent revision and gone" in line
+        for line in _assess(repo, gone, parent).problems
+    )
+    # The same rule with its test swapped for another: a check was dropped.
+    _write(repo, {"test/unit/test_rules.gd": SUITE + "\n\nfunc test_b() -> void:\n\tpass\n"})
+    swapped = _registry()
+    swapped["requirements"][0]["tests"] = ["test/unit/test_rules.gd::test_b"]
+    lines = _assess(repo, swapped, parent).problems
+    assert any(
+        "test_a checked it in the parent revision and no longer does" in line for line in lines
+    )
+    # The owner's authorization retires exactly that test.
+    retired = {"test/unit/test_rules.gd::test_a"}
+    assert not any(
+        "no longer does" in line
+        for line in _assess(repo, swapped, parent, retired=retired).problems
+    )
+    # Superseded openly: the old rule stays in the registry with an entry that says by what.
+    _write(repo, {"spec/current.md": "- P01-R01: one\n- P02-R01: one is two\n"})
+    replaced = _registry()
+    replaced["requirements"][0]["status"] = "superseded"
+    replaced["requirements"].append(
+        dict(parent["requirements"][0], id="P02-R01", tests=["test/unit/test_rules.gd::test_b"])
+    )
+    lines = _assess(repo, replaced, parent).problems
+    assert lines == ["P01-R01: superseded, and no entry of 'supersessions' says by what"]
+    replaced["supersessions"] = [
+        {
+            "old": "P01-R01",
+            "new": "P02-R01",
+            "reason": "P02 changes the rule",
+            "source": "spec/current.md",
+        }
+    ]
+    assert _assess(repo, replaced, parent).problems == []
+    replaced["supersessions"][0]["new"] = "P09-R09"
+    assert _assess(repo, replaced, parent).problems == [
+        "P01-R01: superseded by P09-R09, which is no active requirement"
+    ]
+
+
+def test_a_refactor_may_not_touch_a_test_of_the_parent(repo: Path) -> None:
+    parent = _registry()
+    refactor = _registry()
+    refactor["change"] = {"classification": "refactor", "reason": "tidy"}
+    assert _assess(repo, refactor, parent, changed=["scripts/core/rules.gd"]).problems == []
+    # A comment after the function and a new test beside it leave the old test as it was.
+    _write(
+        repo,
+        {"test/unit/test_rules.gd": SUITE + "\n\n## About b.\nfunc test_b() -> void:\n\tpass\n"},
+    )
+    assert _assess(repo, refactor, parent, changed=["test/unit/test_rules.gd"]).problems == []
+    # A changed expectation is a behaviour change, whatever the classification says.
+    _write(repo, {"test/unit/test_rules.gd": SUITE.replace("is_true", "is_false")})
+    lines = _assess(repo, refactor, parent, changed=["test/unit/test_rules.gd"]).problems
+    assert len(lines) == 1 and "test/unit/test_rules.gd::test_a is not as it was" in lines[0]
+    docs = _registry()
+    docs["change"] = {"classification": "docs", "reason": "words"}
+    lines = _assess(repo, docs, parent, changed=["README.md", "scripts/core/rules.gd"]).problems
+    assert lines == ["the change is classified 'docs' and changes scripts/core/rules.gd"]
+
+
+def test_an_exemption_is_counted_and_needs_its_acceptance_scenario(repo: Path) -> None:
+    exempt = _registry()
+    exempt["requirements"][0]["evidence"] = "exemption"
+    assert "P01-R01: evidence 'exemption' needs an 'exemption'" in _assess(repo, exempt).problems
+    exempt["requirements"][0]["exemption"] = {
+        "reason": "an integration slice",
+        "acceptance": "test/sequences/a.json",
+    }
+    found = _assess(repo, exempt)
+    assert found.exemptions == ["P01-R01"] and found.counts["exemptions"] == 1
+    assert any(
+        "acceptance scenario test/sequences/a.json does not exist" in line
+        for line in found.problems
+    )
+
+
+def test_a_function_is_compared_without_what_only_follows_it() -> None:
+    text = (
+        "var x: int = 1\n\n\nfunc test_a() -> void:\n\tpass  \n\n\n"
+        "## About b.\nfunc test_b() -> void:\n\tpass\n"
+    )
+    assert requirements.function_source(text, "test_a") == "func test_a() -> void:\n\tpass"
+    assert (
+        requirements.function_source(text.replace("\n", "\r\n"), "test_a")
+        == "func test_a() -> void:\n\tpass"
+    )
+    assert requirements.function_source(text, "test_c") is None
+    assert (
+        requirements.function_source("static func test_a() -> void:\n\tpass\n", "test_a")
+        is not None
+    )
+    assert requirements.function_sha256(text, "test_c") == ""
+    assert requirements.function_sha256(text, "test_a") != requirements.function_sha256(
+        text, "test_b"
+    )
+    assert requirements.split_test("res://test\\unit/t.gd::test_x") == ("test/unit/t.gd", "test_x")
+    assert requirements.task_ids(
+        "P01-R02 then P01-R01, P01-R02 again; AP01-R03", "^P[0-9]{2}-R[0-9]{2}$"
+    ) == [
+        "P01-R02",
+        "P01-R01",
+    ]
+
+
+# ---------------------------------------------------------------------- red-green
+
+
+def _suite_run(
+    case: str = "failed", *, kind: str = "failed", code: int | None = 1, **report: object
+) -> runner.SuiteRun:
+    process = runner.Completed(["python", "test_shards.py"], code, "last line\n", "t0", "t1", 1.0)
+    document: dict | None = {
+        "exit_code": code,
+        "counts": {"executed": {"suites": 1, "cases": 1}, "failed": int(case != "passed")},
+        "suites": [{"path": "res://test/unit/test_rules.gd", "cases": {"test_a": case}}],
+        "failures": []
+        if case == "passed"
+        else [
+            {
+                "suite": "res://test/unit/test_rules.gd",
+                "case": "test_a",
+                "kind": kind,
+                "detail": "Expecting: 2 but was 1",
+            }
+        ],
+        "never_reported": [],
+        "broken_shards": [] if case == "passed" else ["shard 0: exit 100"],
+    }
+    document.update(report)
+    return runner.SuiteRun(process, document)
+
+
+def test_only_a_failed_assertion_on_the_parent_is_a_red() -> None:
+    red = red_green.judge(_suite_run(), "test/unit/test_rules.gd", "test_a")
+    assert red.qualifies and red.outcome == "failed" and red.signature == ["Expecting: 2 but was 1"]
+    passes = red_green.judge(_suite_run("passed", code=0), "test/unit/test_rules.gd", "test_a")
+    assert not passes.qualifies and "passes on the parent revision" in passes.reason
+    error = red_green.judge(_suite_run("error", kind="error"), "test/unit/test_rules.gd", "test_a")
+    assert not error.qualifies and "not by a failed assertion" in error.reason
+    skipped = red_green.judge(_suite_run("skipped"), "test/unit/test_rules.gd", "test_a")
+    assert not skipped.qualifies
+
+
+def test_a_script_that_did_not_load_an_empty_run_and_a_dead_runner_are_no_red() -> None:
+    parse = _suite_run(broken_shards=["shard 0: 'Parse Error' in output"])
+    found = red_green.judge(parse, "test/unit/test_rules.gd", "test_a")
+    assert not found.qualifies and "did not load or raised a script error" in found.reason
+    runtime_error = _suite_run(broken_shards=["shard 0: 'SCRIPT ERROR' in output"])
+    assert not red_green.judge(runtime_error, "test/unit/test_rules.gd", "test_a").qualifies
+    silent = _suite_run(never_reported=["res://test/unit/test_rules.gd"])
+    assert "never reported" in red_green.judge(silent, "test/unit/test_rules.gd", "test_a").reason
+    empty = _suite_run(counts={"executed": {"suites": 0, "cases": 0}, "failed": 0})
+    assert red_green.judge(empty, "test/unit/test_rules.gd", "test_a").reason == "no test case ran"
+    dead = runner.SuiteRun(runner.Completed(["x"], 2, "usage: nope\n", "t0", "t1", 0.1), None)
+    assert "wrote no report (exit 2): usage: nope" in red_green.judge(dead, "t.gd", "test_a").reason
+    hung = runner.SuiteRun(runner.Completed(["x"], None, "", "t0", "t1", 300.0), None)
+    assert red_green.judge(hung, "t.gd", "test_a").outcome == "timeout"
+    other = red_green.judge(_suite_run(), "test/unit/test_rules.gd", "test_other")
+    assert not other.qualifies and other.outcome == "missing"
+
+
+def test_an_expected_signature_must_be_in_the_failure() -> None:
+    assert red_green.judge(_suite_run(), "test/unit/test_rules.gd", "test_a", "but was 1").qualifies
+    wrong = red_green.judge(_suite_run(), "test/unit/test_rules.gd", "test_a", "but was 7")
+    assert not wrong.qualifies and "no failure text holds" in wrong.reason
+
+
+def test_a_red_record_is_bound_to_the_parent_the_test_and_the_overlay(repo: Path) -> None:
+    manifest = runner.source_manifest(repo)
+    overlay = ["test/**", "tools/**"]
+    support = ["test/helpers/**"]
+    test = "test/unit/test_rules.gd::test_a"
+    bound = red_green.binding(repo, manifest, support, test)
+    record = {"kind": "red_green", "parent_commit": "abc", **bound}
+    assert red_green.current(record, "abc", bound)
+    assert not red_green.current(record, "def", bound)
+    assert not red_green.current(None, "abc", bound)
+    # The next test written beside it, and a mutant file, leave the record as it is.
+    _write(
+        repo,
+        {
+            "test/unit/test_rules.gd": SUITE + "\n\nfunc test_b() -> void:\n\tpass\n",
+            "test/unit/test_more.gd": SUITE,
+            "test/mutations/more.json": "{}",
+        },
+    )
+    assert red_green.binding(repo, runner.source_manifest(repo), support, test) == bound
+    # A support file is part of what made it red.
+    _write(repo, {"test/helpers/adapter.gd": "extends RefCounted\n"})
+    helped = red_green.binding(repo, runner.source_manifest(repo), support, test)
+    assert helped["support_sha256"] != bound["support_sha256"]
+    assert not red_green.current(record, "abc", helped)
+    # The test function changed: the red was of another test.
+    _write(repo, {"test/unit/test_rules.gd": SUITE.replace("is_true", "is_false")})
+    moved = red_green.binding(repo, runner.source_manifest(repo), support, test)
+    assert moved["test_function_sha256"] != bound["test_function_sha256"]
+    assert not red_green.current(record, "abc", moved)
+    assert red_green.production_changes(
+        ["scripts/core/rules.gd", "test/unit/test_rules.gd", "tools/x.gd", "README.md"], overlay
+    ) == ["scripts/core/rules.gd"]
+    path = red_green.record_path(
+        repo / "artifacts" / "verify", "P01-R01", "test/unit/test_rules.gd::test_a"
+    )
+    assert path.as_posix().endswith(
+        "artifacts/verify/evidence/P01-R01/test_unit_test_rules__test_a.json"
+    )
+    # The id comes from a command line or the registry: it names one folder, or nothing.
+    for unsafe in ("../../scripts", "P01/R01", "..", ""):
+        with pytest.raises(runner.UsageError, match="cannot name a folder"):
+            red_green.record_path(repo / "artifacts" / "verify", unsafe, test)
+    # A record a killed run left half written is no record: the red is captured again.
+    assert red_green.kept_record(path) is None
+    path.parent.mkdir(parents=True)
+    path.write_text('{"kind": "red_green", "parent', encoding="utf-8")
+    assert red_green.kept_record(path) is None
+    whole = {
+        **record,
+        "schema_version": 1,
+        "requirement": "P01-R01",
+        "test": test,
+        "parent_commit": "c" * 40,
+        "expect": "",
+        "red": {
+            "qualifies": True,
+            "outcome": "failed",
+            "reason": "",
+            "signature": ["Expecting: 2 but was 1"],
+            "command": ["python", "test_shards.py"],
+            "exit_code": 1,
+            "started": "t0",
+            "ended": "t1",
+            "seconds": 1.0,
+        },
+        "captured_at": "t1",
+        "chronology": red_green.BEFORE,
+        "production_changed_at_capture": [],
+        "candidate_commit": "",
+        "source_tree_sha256": SHA,
+    }
+    assert schema.problems(whole, "red_green") == []
+    runner.write_json(path, whole)
+    assert red_green.kept_record(path) == whole
+    assert [entry.name for entry in path.parent.iterdir()] == [path.name]
+    # A record that lost a part is none either: whoever reads its "red" would break on it.
+    runner.write_json(path, {key: value for key, value in whole.items() if key != "red"})
+    assert red_green.kept_record(path) is None
+
+
+def test_a_red_run_again_after_the_code_exists_keeps_that_it_was_red_before() -> None:
+    first = {"chronology": red_green.BEFORE, "captured_at": "t1", "red": {"qualifies": True}}
+    again = {"chronology": red_green.AFTER, "captured_at": "t2", "red": {"qualifies": True}}
+    carried = red_green.carry(dict(again), first)
+    assert (carried["chronology"], carried["first_captured_at"]) == (red_green.BEFORE, "t1")
+    assert carried["captured_at"] == "t2"
+    third = red_green.carry(dict(again, captured_at="t3"), carried)
+    assert (third["chronology"], third["first_captured_at"]) == (red_green.BEFORE, "t1")
+    # An earlier run that was no red, or came after the code, proves nothing about before.
+    no_red = dict(first, red={"qualifies": False})
+    assert red_green.carry(dict(again), no_red)["chronology"] == red_green.AFTER
+    assert red_green.carry(dict(again), again)["chronology"] == red_green.AFTER
+    assert red_green.carry(dict(again), None) == again
+
+
+def test_the_parent_copy_takes_tests_and_kit_from_the_candidate_and_nothing_else(
+    repo: Path, tmp_path: Path
+) -> None:
+    parent = runner.head_commit(repo)
+    _write(
+        repo,
+        {
+            "scripts/core/rules.gd": "extends RefCounted\n\n\nfunc one() -> int:\n\treturn 2\n",
+            "test/unit/test_new.gd": SUITE,
+            "tools/runner.py": "print('candidate kit')\n",
+        },
+    )
+    (repo / "test" / "mutations" / "rules.json").unlink()
+    copy = tmp_path / "copy"
+    touched = red_green.build_parent(
+        repo, parent, runner.source_manifest(repo), ["test/**", "tools/**"], copy
+    )
+    assert touched == ["test/mutations/rules.json", "test/unit/test_new.gd", "tools/runner.py"]
+    # The production script is the parent's: the implementation did not come along.
+    assert "return 1" in (copy / "scripts" / "core" / "rules.gd").read_text("utf-8")
+    assert (copy / "test" / "unit" / "test_new.gd").is_file()
+    assert not (copy / "test" / "mutations" / "rules.json").exists()
+    assert "return 2" in (repo / "scripts" / "core" / "rules.gd").read_text("utf-8")
+
+
+# ----------------------------------------------------------------------- mutation
+
+
+def _mutant(**overrides: object) -> mutation.Mutant:
+    fields: dict = {
+        "id": "one-is-two",
+        "file": "scripts/core/rules.gd",
+        "find": "return 1",
+        "replace": "return 2",
+        "fault": "value",
+        "critical": True,
+    }
+    fields.update(overrides)
+    return mutation.Mutant(**fields)
+
+
+def test_a_survivor_a_timeout_a_broken_patch_and_an_equivalent_stay_apart() -> None:
+    killed = mutation.judge(_suite_run(), approved=False)
+    assert killed[0] == mutation.KILLED and killed[2] == ["test/unit/test_rules.gd::test_a"]
+    assert mutation.judge(_suite_run("passed", code=0), approved=False)[0] == mutation.SURVIVED
+    assert mutation.judge(_suite_run("passed", code=0), approved=True)[0] == mutation.EQUIVALENT
+    hung = runner.SuiteRun(runner.Completed(["x"], None, "", "t0", "t1", 300.0), None)
+    assert mutation.judge(hung, approved=True)[0] == mutation.TIMEOUT
+    # The runner killed the suite itself and reported it: the same outcome, not a tool error.
+    looped = _suite_run("error", kind="error", code=124, broken_shards=["shard 0: exit 124"])
+    assert mutation.judge(looped, approved=False)[0] == mutation.TIMEOUT
+    crashed = _suite_run("error", kind="error", broken_shards=["shard 0: 'SCRIPT ERROR' in output"])
+    assert mutation.judge(crashed, approved=False)[0] == mutation.INVALID
+    errored = _suite_run("error", kind="error")
+    assert mutation.judge(errored, approved=False)[0] == mutation.TOOL_ERROR
+    dead = runner.SuiteRun(runner.Completed(["x"], 2, "boom\n", "t0", "t1", 0.1), None)
+    assert mutation.judge(dead, approved=False)[0] == mutation.TOOL_ERROR
+    silent = _suite_run("passed", code=0, never_reported=["res://test/unit/test_rules.gd"])
+    assert mutation.judge(silent, approved=True)[0] == mutation.TOOL_ERROR
+    assert set(mutation.OUTCOMES) == {
+        "killed_behaviorally",
+        "survived",
+        "invalid_compile",
+        "equivalent_approved",
+        "timeout",
+        "tool_error",
+        "not_run",
+    }
+
+
+def test_a_compile_check_killed_at_its_limit_is_a_timeout_not_a_broken_patch(
+    repo: Path, monkeypatch
+) -> None:
+    script = "scripts/core/rules.gd"
+
+    def godot_ends(code: int | None, output: str = "") -> None:
+        done = runner.Completed(["godot"], code, output, "t0", "t1", 1.0)
+        monkeypatch.setattr(runner, "run_process", lambda *_args, **_more: done)
+
+    godot_ends(0)
+    assert mutation.compiles("godot", repo, script) == ("", "")
+    godot_ends(1, "Godot Engine v4\nSCRIPT ERROR: Parse Error: Expected expression.\n  at: x\n")
+    assert mutation.compiles("godot", repo, script) == (
+        mutation.INVALID,
+        "the patched script does not compile: SCRIPT ERROR: Parse Error: Expected expression.",
+    )
+    godot_ends(1)
+    said = "the patched script does not compile: godot --check-only exited 1"
+    assert mutation.compiles("godot", repo, script) == (mutation.INVALID, said)
+    # Killed at its limit, the check says nothing about the patch, whatever it had printed.
+    godot_ends(None, "SCRIPT ERROR: half a li")
+    assert mutation.compiles("godot", repo, script)[0] == mutation.TIMEOUT
+    # The mutant ends unresolved: its suites never run, and the working tree is as it was.
+    green = _suite_run("passed", code=0)
+    suite_runs: list[Path] = []
+    monkeypatch.setattr(
+        runner, "run_suite", lambda copy, *_args, **_more: suite_runs.append(copy) or green
+    )
+    mutant = _mutant(tests=["test/unit/test_rules.gd::test_a"])
+    [result] = mutation.run(
+        root=repo,
+        config=kit_config.load(repo),
+        profile=runner.load_profile(REPO),
+        manifest=runner.source_manifest(repo),
+        mutants=[mutant],
+        godot="godot",
+    )
+    assert result.outcome == mutation.TIMEOUT and result.outcome in mutation.UNRESOLVED
+    assert result.detail == "godot --check-only was killed at its time limit"
+    assert len(suite_runs) == 1, "only the unpatched copy was run"
+    assert mutation.gate_problems([result]) and not mutation.definite_problems([result])
+    assert "return 1" in (repo / script).read_text("utf-8")
+
+
+def test_the_score_names_its_denominator_and_counts_the_unresolved_against_it() -> None:
+    outcomes = [mutation.KILLED] * 3 + [
+        mutation.SURVIVED,
+        mutation.TIMEOUT,
+        mutation.EQUIVALENT,
+        mutation.INVALID,
+    ]
+    results = [
+        mutation.Result(_mutant(id=f"m{index}"), outcome) for index, outcome in enumerate(outcomes)
+    ]
+    found = mutation.score(results)
+    assert (found["denominator"], found["score"], found["unresolved"]) == (4, 0.75, 1)
+    assert found["conservative_score"] == 0.6
+    assert found["counts"][mutation.EQUIVALENT] == 1 and sum(found["counts"].values()) == 7
+    # A report is the rows, then the score: one row for each mutant.
+    report = mutation.document(results)
+    assert list(report)[0] == "mutants" and len(report["mutants"]) == 7
+    assert {key: report[key] for key in found} == found
+    nothing = mutation.score([mutation.Result(_mutant(), mutation.NOT_RUN)])
+    assert nothing["score"] is None and nothing["conservative_score"] == 0.0
+
+
+def test_the_gate_wants_every_critical_mutant_killed_and_nothing_unresolved() -> None:
+    def problems(outcome: str, critical: bool = True) -> list[str]:
+        return mutation.gate_problems([mutation.Result(_mutant(critical=critical), outcome, "why")])
+
+    assert problems(mutation.KILLED) == []
+    assert problems(mutation.SURVIVED) == ["one-is-two: critical and survived (why)"]
+    assert problems(mutation.SURVIVED, critical=False) == []
+    assert problems(mutation.EQUIVALENT) == ["one-is-two: critical and equivalent_approved (why)"]
+    assert problems(mutation.EQUIVALENT, critical=False) == []
+    for unresolved in (mutation.TIMEOUT, mutation.TOOL_ERROR, mutation.NOT_RUN, mutation.INVALID):
+        assert problems(unresolved, critical=False) == [f"one-is-two: {unresolved} (why)"]
+
+
+def test_a_mutant_changes_one_place_of_one_production_script(repo: Path) -> None:
+    eligible = ["scripts/**/*.gd"]
+    assert mutation.refusal(_mutant(), repo, eligible, "test") == ""
+    assert "outside what the profile lets a mutant change" in mutation.refusal(
+        _mutant(file="test/unit/test_rules.gd"), repo, ["**/*.gd"], "test"
+    )
+    assert "outside" in mutation.refusal(_mutant(file="tools/x.gd"), repo, eligible, "test")
+    assert (
+        mutation.refusal(_mutant(file="scripts/nope.gd"), repo, eligible, "test")
+        == "scripts/nope.gd does not exist"
+    )
+    assert "does not stand in" in mutation.refusal(_mutant(find="return 9"), repo, eligible, "test")
+    assert "the same text" in mutation.refusal(_mutant(replace="return 1"), repo, eligible, "test")
+    twice = "stands 2 times in scripts/core/rules.gd: say which with 'occurrence'"
+    assert twice in mutation.refusal(
+        _mutant(find="n"), repo, eligible, "test"
+    ) or "times" in mutation.refusal(_mutant(find="e"), repo, eligible, "test")
+    assert "'occurrence' is 9" in mutation.refusal(
+        _mutant(find="e", occurrence=9), repo, eligible, "test"
+    )
+    assert mutation.patched("a b a b", _mutant(find="a", replace="X", occurrence=2)) == "a b X b"
+    assert mutation.patched("a b", _mutant(find="a", replace="X")) == "X b"
+
+
+def test_mutant_files_are_read_whole_and_ids_are_unique(repo: Path) -> None:
+    row = {
+        "id": "a",
+        "file": "scripts/core/rules.gd",
+        "find": "1",
+        "replace": "2",
+        "fault": "v",
+        "critical": True,
+    }
+    _write(repo, {"test/mutations/rules.json": json.dumps({"schema_version": 1, "mutants": [row]})})
+    assert [mutant.id for mutant in mutation.load(repo, "test/mutations")] == ["a"]
+    assert mutation.load(repo, "test/no_such_folder") == []
+    _write(repo, {"test/mutations/more.json": json.dumps({"schema_version": 1, "mutants": [row]})})
+    with pytest.raises(runner.UsageError, match="the mutant id a is defined more than once"):
+        mutation.load(repo, "test/mutations")
+    _write(
+        repo,
+        {
+            "test/mutations/more.json": json.dumps(
+                {"schema_version": 1, "mutants": [dict(row, extra=1)]}
+            )
+        },
+    )
+    with pytest.raises(runner.UsageError, match="unknown key 'extra'"):
+        mutation.load(repo, "test/mutations")
+
+
+# --------------------------------------------------------------------- properties
+
+
+def _row(**overrides: object) -> dict:
+    row: dict = {
+        "schema_version": 1,
+        "id": "walk",
+        "generator_version": 1,
+        "seed": 7,
+        "cases": 200,
+        "max_actions": 40,
+        "actions_run": 4000,
+        "outcome": "passed",
+        "failing_case": -1,
+        "failing_actions": 0,
+        "minimized": [],
+        "failure": "",
+        "engine": "4.7.2",
+    }
+    row.update(overrides)
+    return row
+
+
+POLICY = {
+    "rules_scope": ["scripts/core/**"],
+    "min_cases": 50,
+    "max_cases": 2000,
+    "max_actions": 200,
+}
+PROMISE = {"id": "walk", "test": "test/unit/test_rules.gd::test_a", "requirements": ["P01-R01"]}
+
+
+def _properties(
+    rows: list[dict], registry: dict | None = None, **options: object
+) -> properties.Assessment:
+    settings: dict = {
+        "registry": registry or _registry(properties=[PROMISE]),
+        "policy": POLICY,
+        "rows": rows,
+        "broken_rows": [],
+        "rules_changed": [],
+        "outcomes": {"test/unit/test_rules.gd::test_a": "passed"},
+        "every_test": True,
+    }
+    settings.update(options)
+    return properties.assess(**settings)
+
+
+def test_a_promised_property_must_have_run_passed_and_stayed_in_bounds() -> None:
+    fine = _properties([_row()])
+    assert (fine.status, fine.problems, fine.seed) == (runner.PASS, [], 7)
+    assert "walk: its test left no row" in _properties([]).problems[0]
+    broke = _properties(
+        [_row(outcome="failed", failing_case=3, failure="left the board", minimized=[1])]
+    )
+    assert broke.status == runner.FAIL
+    assert broke.problems == ["walk: broke at case 3 (seed 7, generator 1): left the board"]
+    assert (
+        "10 cases is outside the profile's 50 to 2000" in _properties([_row(cases=10)]).problems[0]
+    )
+    assert (
+        "up to 900 actions are over the profile's 200"
+        in _properties([_row(max_actions=900)]).problems[0]
+    )
+    failed_test = _properties([_row()], outcomes={"test/unit/test_rules.gd::test_a": "failed"})
+    assert failed_test.problems == [
+        "walk: its test test/unit/test_rules.gd::test_a is 'failed' in this run"
+    ]
+    unreadable = _properties([_row()], broken_rows=["properties_1.jsonl:2: not JSON"])
+    assert unreadable.status == runner.FAIL
+
+
+def test_a_change_to_the_rules_promises_a_property_and_nothing_else_has_to() -> None:
+    plain = _registry()
+    quiet = _properties([], plain)
+    assert (quiet.status, quiet.detail) == (
+        runner.NOT_APPLICABLE,
+        "no property promised and no rule changed",
+    )
+    touched = _properties([], plain, rules_changed=["scripts/core/rules.gd"])
+    assert touched.status == runner.FAIL and "promises no property" in touched.problems[0]
+    refactor = _registry()
+    refactor["change"]["classification"] = "refactor"
+    assert (
+        _properties([], refactor, rules_changed=["scripts/core/rules.gd"]).status
+        == runner.NOT_APPLICABLE
+    )
+
+
+def test_property_rows_are_read_from_every_process_and_bad_rows_are_named(tmp_path: Path) -> None:
+    _write(
+        tmp_path,
+        {
+            "properties_1.jsonl": json.dumps(_row()) + "\n\nnot json\n",
+            "properties_2.jsonl": json.dumps(_row(id="other", cases=0)) + "\n",
+            "other.txt": "ignored",
+        },
+    )
+    rows, broken = properties.read_log(tmp_path)
+    assert [row["id"] for row in rows] == ["walk"]
+    assert broken[0] == "properties_1.jsonl:3: not JSON"
+    assert broken[1].startswith("properties_2.jsonl:1: cases: must be 1 or more")
+    assert properties.read_log(tmp_path / "missing") == ([], [])
+
+
+# ------------------------------------------------------------------------ metrics
+
+
+RADON = """scripts/core/board.gd
+    F 7:0 _init - A (3)
+    F 16:0 move - A (2)
+    M 30:4 Inner.deep - C (14)
+Cannot process file 'scripts/game/game.gd' due to exception: invalid syntax (<unknown>, line 62)
+"""
+
+
+def test_complexity_is_read_per_function_and_an_unread_file_is_never_simple() -> None:
+    found = metrics.parse(RADON, ["scripts/core/board.gd", "scripts/game/game.gd"])
+    assert found.measured == {"scripts/core/board.gd": {"_init": 3, "move": 2, "Inner.deep": 14}}
+    assert found.unmeasured == {"scripts/game/game.gd": "invalid syntax (<unknown>, line 62)"}
+    assert found.over(12) == ["scripts/core/board.gd::Inner.deep (14)"]
+    assert found.over(1) == [
+        "scripts/core/board.gd::Inner.deep (14)",
+        "scripts/core/board.gd::_init (3)",
+        "scripts/core/board.gd::move (2)",
+    ]
+    windows = metrics.parse(
+        RADON.replace("scripts/core/board.gd", "scripts\\core\\board.gd"), ["scripts/core/board.gd"]
+    )
+    assert "scripts/core/board.gd" in windows.measured
+
+
+def test_crap_is_the_formula_and_complexity_alone_can_break_the_cap() -> None:
+    assert metrics.crap(1, 1.0) == 1
+    assert metrics.crap(5, 0.0) == 30
+    assert metrics.crap(10, 0.5) == pytest.approx(22.5)
+    # Full coverage leaves the complexity itself: 13 never fits under a cap of 12.
+    assert metrics.crap(13, 1.0) == 13
+    with pytest.raises(ValueError, match="fraction from 0 to 1"):
+        metrics.crap(3, 95)
+
+
+@pytest.mark.skipif(not metrics.program(), reason="gdradon is not installed (uv sync)")
+def test_the_pinned_complexity_tool_measures_a_known_function(tmp_path: Path) -> None:
+    branches = (
+        "extends RefCounted\n\n\nfunc plain() -> int:\n\treturn 1\n\n\n"
+        "func three_ways(x: int) -> int:\n\tif x > 2:\n\t\treturn 2\n"
+        "\telif x > 1:\n\t\treturn 1\n\treturn 0\n"
+    )
+    _write(
+        tmp_path,
+        {
+            "known.gd": branches,
+            "typed.gd": "extends Node\nvar d: Dictionary[String, int] = {}\n\n\n"
+            "func f() -> void:\n\tpass\n",
+        },
+    )
+    found = metrics.complexity(tmp_path, ["known.gd", "typed.gd"])
+    assert found.measured["known.gd"] == {"plain": 1, "three_ways": 3}
+    # Syntax the tool cannot read is reported, not counted as nothing.
+    assert "typed.gd" in found.unmeasured or found.measured.get("typed.gd") == {"f": 1}
+
+
+# ------------------------------------------------------------------------- replay
+
+
+def _snapshot(digest: str, state: dict) -> dict:
+    return {
+        "schema_version": 1,
+        "clocks": {},
+        "paused": False,
+        "event_cursor": 0,
+        "environment": {},
+        "state": state,
+        "nodes": {},
+        "digest": digest * 64,
+    }
+
+
+def _trace(**overrides: object) -> dict:
+    trace: dict = {
+        "schema_version": 1,
+        "clock": "active_tick",
+        "fixture": [{"action": "reset", "args": {}}],
+        "capture": {},
+        "every": 2,
+        "engine": "4.7.2-stable (official)",
+        "project": "Lamps",
+        "begin": {},
+        "end": {},
+        "ticks": 5,
+        "inputs": [
+            {"tick": 2, "action": "interact", "pressed": True, "strength": 1.0, "mid_step": True}
+        ],
+        "checkpoints": [
+            {"tick": 0, "snapshot": _snapshot("a", {"lit": 0, "cell": {"x": 1, "y": 1}})},
+            {"tick": 2, "snapshot": _snapshot("b", {"lit": 1, "cell": {"x": 1, "y": 1}})},
+            {"tick": 4, "snapshot": _snapshot("c", {"lit": 1, "cell": {"x": 2, "y": 1}})},
+        ],
+        "events": [{"sequence": 4, "kind": "lamp_lit", "data": {"cell": 1}}],
+        "truncated": False,
+    }
+    trace.update(overrides)
+    return trace
+
+
+GAME = {"godot": "4.7.2-stable (official)", "project": "Lamps"}
+CAPABILITIES = {"clocks": {"active_tick": True, "game_tick": False}}
+
+
+def test_a_trace_from_elsewhere_is_refused_and_never_reread() -> None:
+    assert replay.refusal(_trace(), GAME, CAPABILITIES) == ""
+    assert "schema version 2, this tool plays version 1" in replay.refusal(
+        _trace(schema_version=2), GAME, CAPABILITIES
+    )
+    assert "recorded on Godot 4.6.1" in replay.refusal(_trace(engine="4.6.1"), GAME, CAPABILITIES)
+    assert "of the project 'Other'" in replay.refusal(_trace(project="Other"), GAME, CAPABILITIES)
+    assert "which this game does not have" in replay.refusal(
+        _trace(clock="game_tick"), GAME, CAPABILITIES
+    )
+    assert "cut short" in replay.refusal(_trace(truncated=True), GAME, CAPABILITIES)
+    assert schema.problems(_trace(), "trace") == []
+
+
+def test_a_replay_names_the_first_step_that_differs_and_where() -> None:
+    trace = _trace()
+    same = {
+        "checkpoints": [
+            {"tick": row["tick"], "snapshot": row["snapshot"]} for row in trace["checkpoints"]
+        ]
+    }
+    assert replay.compare(trace, same) is None
+    other = json.loads(json.dumps(same))
+    other["checkpoints"][1]["snapshot"] = _snapshot("d", {"lit": 0, "cell": {"x": 1, "y": 2}})
+    other["checkpoints"][2]["snapshot"] = _snapshot("e", {"lit": 9, "cell": {"x": 9, "y": 9}})
+    found = replay.compare(trace, other)
+    assert found is not None and (found["tick"], found["last_agreed"]) == (2, 0)
+    assert found["differences"] == ["state.cell.y: 1 != 2", "state.lit: 1 != 0"]
+    short = {"checkpoints": same["checkpoints"][:2]}
+    missing = replay.compare(trace, short)
+    assert missing is not None and (missing["tick"], missing["reason"]) == (
+        4,
+        "the replay never reached this step",
+    )
+
+
+def test_differences_are_paths_and_stop_at_a_limit() -> None:
+    assert replay.differences({"a": [1, 2]}, {"a": [1, 3]}) == ["a[1]: 2 != 3"]
+    assert replay.differences({"a": 1}, {"b": 1}) == ["a: 1 != absent", "b: absent != 1"]
+    assert replay.differences([1], [1, 2]) == ["value: [1] != [1, 2]"]
+    assert replay.differences({"a": 1}, {"a": 1}) == []
+    many = replay.differences({str(n): n for n in range(50)}, {str(n): -1 for n in range(50)})
+    assert len(many) == replay.DIFFERENCES_MAX
+
+
+def test_a_missing_or_changed_game_event_is_the_divergence() -> None:
+    recorded = [{"kind": "lamp_lit", "data": {"cell": 1}}, {"kind": "all_lit", "data": None}]
+    assert replay.compare_events(recorded, recorded + [{"kind": "extra", "data": None}]) is None
+    lost = replay.compare_events(recorded, recorded[:1])
+    assert lost is not None and (lost["index"], lost["reason"]) == (1, "missing")
+    changed = replay.compare_events(recorded, [{"kind": "lamp_lit", "data": {"cell": 2}}])
+    assert changed is not None and (changed["index"], changed["reason"]) == (0, "differs")
+
+
+def test_the_schedule_of_a_trace_is_its_fixture_inputs_and_checkpoints() -> None:
+    schedule = replay.schedule_of(_trace())
+    assert schedule["fixture"] == [{"action": "reset", "args": {}}]
+    # The note that an input came mid-step is the recording's, not the game's to read.
+    assert schedule["events"] == [
+        {"tick": 2, "action": "interact", "pressed": True, "strength": 1.0}
+    ]
+    assert schedule["checkpoints"] == [0, 2, 4, 5]
+    assert (schedule["clock"], schedule["on_block"]) == ("active_tick", "fail")
+
+
+def test_a_failure_bundle_holds_what_is_needed_to_see_it_again(tmp_path: Path) -> None:
+    trace_path = tmp_path / "walk.json"
+    trace_path.write_text(json.dumps(_trace()), encoding="utf-8")
+    result = replay.Result(
+        replay.DIVERGED, "the runs part at step 2", {"tick": 2}, schedule={"clock": "active_tick"}
+    )
+    result.bundle = str(tmp_path / "bundle")
+    folder = replay.write_bundle(
+        tmp_path / "bundle", trace_path, result, ['{"row": 1}'], "none: headless"
+    )
+    assert sorted(path.name for path in folder.iterdir()) == [
+        "bundle.json",
+        "devtools-log.jsonl",
+        "outcome.json",
+        "schedule.json",
+        "trace.json",
+    ]
+    bundle = json.loads((folder / "bundle.json").read_text("utf-8"))
+    assert (bundle["status"], bundle["first_divergence"], bundle["screenshot"]) == (
+        "diverged",
+        {"tick": 2},
+        "none: headless",
+    )
+    with pytest.raises(runner.UsageError, match="is not a trace"):
+        (tmp_path / "bad.json").write_text(json.dumps(_trace(clock="wall")), encoding="utf-8")
+        replay.load(tmp_path / "bad.json")
+
+
+# ------------------------------------------------------------------------ verify
+
+
+def test_a_skipped_gate_of_check_passes_only_for_the_reason_declared_in_advance() -> None:
+    def row(result: str, detail: str = "") -> dict:
+        return {"result": result, "detail": detail}
+
+    rule = "^no \\.gdshader files$"
+    assert verify._check_row(row("pass"), "", True)[0] == runner.PASS
+    assert (
+        verify._check_row(row("skipped", "no .gdshader files"), rule, True)[0]
+        == runner.NOT_APPLICABLE
+    )
+    refused = verify._check_row(row("skipped", "tools/lint_shaders.gd not present"), rule, True)
+    assert refused == (
+        runner.FAIL,
+        "skipped (tools/lint_shaders.gd not present), and the profile requires it",
+    )
+    assert verify._check_row(row("skipped", "-SkipTests"), "", True)[0] == runner.FAIL
+    assert verify._check_row(None, "", True) == (runner.FAIL, "check.ps1 no longer runs this gate")
+    assert verify._check_row(row("FAIL", "exit 1"), rule, True) == (runner.FAIL, "exit 1")
+    # A quick run may skip what -Changed skips; a full run may not.
+    quick = row("skipped", "-Changed: the change selects no suite")
+    assert verify._check_row(quick, "", False)[0] == runner.NOT_RUN
+    assert verify._check_row(quick, "", True)[0] == runner.FAIL
+
+
+def test_a_gate_check_gained_since_the_profile_was_written_is_judged_all_the_same() -> None:
+    policy = {"gates": ["gdlint", "tests"], "not_applicable": {}}
+
+    def report(result: str, detail: str) -> list[dict]:
+        return [
+            {"name": "gdlint", "result": "pass", "detail": "CLEAN"},
+            {"name": "new-gate", "result": result, "detail": detail},
+        ]
+
+    # `tests` is the profile's and is gone; `new-gate` is check.ps1's and the profile never
+    # heard of it. Its failure is a failure, and its skip has no reason declared in advance.
+    rows, problems = verify._check_rows(report("FAIL", "exit 1"), policy, True)
+    assert [(row["name"], row["status"]) for row in rows] == [
+        ("gdlint", runner.PASS),
+        ("tests", runner.FAIL),
+        ("new-gate", runner.FAIL),
+    ]
+    assert problems == ["tests: check.ps1 no longer runs this gate", "new-gate: exit 1"]
+    _, problems = verify._check_rows(report("skipped", "its tool is not present"), policy, True)
+    assert "new-gate: skipped (its tool is not present), and the profile requires it" in problems
+    _, problems = verify._check_rows(report("pass", "ok"), policy, True)
+    assert problems == ["tests: check.ps1 no longer runs this gate"]
+
+
+def test_the_profile_names_every_gate_check_runs() -> None:
+    """A gate added to check.ps1 belongs in the profile, or a kit without it passes."""
+    script = (REPO / "tools" / "check.ps1").read_text(encoding="utf-8")
+    registered = set(re.findall(r'-Name "([a-z-]+)"', script))
+    named = runner.load_profile(REPO).data["check"]["gates"]
+    assert len(registered) > 10, "the gates of tools/check.ps1 were not found"
+    assert sorted(registered) == sorted(named)
+
+
+def test_a_quick_run_with_no_suite_to_run_has_no_test_to_judge_and_a_full_run_always_has(
+    repo: Path, tmp_path: Path
+) -> None:
+    skipped = {
+        "name": "tests",
+        "result": "skipped",
+        "detail": "-Changed: the change selects no suite",
+    }
+    report = {"gates": [skipped], "tests": {"runner": "test_shards.py", "report": "none.json"}}
+    quick = _run(repo, tmp_path, mode=verify.CHANGED, check_report=report)
+    gate = runner.Gate("tests", True)
+    verify.gate_tests(quick, gate)
+    assert gate.status == runner.NOT_APPLICABLE
+    # The same record in a full run: no tests were run, and nothing excuses that.
+    full = _run(repo, tmp_path, check_report={"gates": [skipped], "tests": None})
+    gate = runner.Gate("tests", True)
+    verify.gate_tests(full, gate)
+    assert gate.status == runner.TOOL_ERROR
+    assert gate.problems == ["check.ps1 left no record of the tests it ran"]
+
+
+def test_the_owner_authorizes_from_outside_the_project_only(repo: Path, tmp_path: Path) -> None:
+    assert verify.load_authorization("", repo) == {
+        "paths": [],
+        "retired_tests": [],
+        "equivalent_mutants": [],
+    }
+    document = {
+        "schema_version": 1,
+        "by": "owner",
+        "paths": [{"path": "kit.json", "sha256": SHA, "reason": "pin"}],
+    }
+    inside = repo / "authorized.json"
+    inside.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(runner.UsageError, match="outside the project"):
+        verify.load_authorization(str(inside), repo)
+    outside = tmp_path / "authorized.json"
+    outside.write_text(json.dumps(document), encoding="utf-8")
+    loaded = verify.load_authorization(str(outside), repo)
+    assert loaded["paths"][0]["path"] == "kit.json" and loaded["retired_tests"] == []
+    outside.write_text(json.dumps(dict(document, by="")), encoding="utf-8")
+    with pytest.raises(runner.UsageError, match="is no authorization file"):
+        verify.load_authorization(str(outside), repo)
+
+
+def _run(repo: Path, tmp_path: Path, **overrides: object) -> verify.Run:
+    profile = runner.load_profile(REPO)
+    parent = runner.resolve_parent(repo, "main", env={})
+    settings: dict = {
+        "root": repo,
+        "config": kit_config.load(repo),
+        "profile": profile,
+        "mode": verify.FULL,
+        "run_id": "t1",
+        "folder": tmp_path / "run",
+        "parent": parent,
+        "manifest": runner.source_manifest(repo),
+        "changed": runner.changed_since(repo, parent),
+        "authorization": verify.load_authorization("", repo),
+        "args": verify.build_parser().parse_args(["run", "--full"]),
+    }
+    settings.update(overrides)
+    return verify.Run(**settings)
+
+
+def test_a_changed_threshold_or_gate_setting_fails_without_the_owners_leave(
+    repo: Path, tmp_path: Path
+) -> None:
+    clean = runner.Gate("protected", True)
+    verify.gate_protected(_run(repo, tmp_path), clean)
+    assert (clean.status, clean.problems) == (runner.PASS, [])
+    _write(
+        repo,
+        {
+            "kit.json": '{"gdscript": {"strict": false}}\n',
+            "tools/check.ps1": "exit 0\n",
+            "scripts/core/rules.gd": "extends RefCounted\n",
+            "project.godot": "[application]\nname=9\n\n[debug]\nstrict=0\n\n[input]\nkeys=4\n",
+            "test/mutations/rules.json": '{"schema_version": 1, "mutants": [], '
+            '"description": "edited"}\n',
+            "test/mutations/new.json": '{"schema_version": 1, "mutants": []}\n',
+        },
+    )
+    gate = runner.Gate("protected", True)
+    verify.gate_protected(_run(repo, tmp_path), gate)
+    assert gate.status == runner.FAIL
+    named = sorted(line.split(":")[0] for line in gate.problems)
+    # The game's own script, its [input] section and a new mutant file are the candidate's.
+    assert named == ["kit.json", "project.godot", "test/mutations/rules.json", "tools/check.ps1"]
+    assert "its [debug] section is protected" in " ".join(gate.problems)
+    # The owner allows exactly this content of one file; an edit after that is a new change.
+    allowed = {
+        "paths": [
+            {"path": "kit.json", "sha256": runner.sha256_file(repo / "kit.json"), "reason": "r"}
+        ]
+    }
+    authorization = verify.load_authorization("", repo) | allowed
+    partly = runner.Gate("protected", True)
+    verify.gate_protected(_run(repo, tmp_path, authorization=authorization), partly)
+    assert "kit.json" not in [line.split(":")[0] for line in partly.problems]
+    _write(repo, {"kit.json": '{"gdscript": {"strict": true}}\n'})
+    again = runner.Gate("protected", True)
+    verify.gate_protected(_run(repo, tmp_path, authorization=authorization), again)
+    assert "kit.json" in [line.split(":")[0] for line in again.problems]
+
+
+def test_without_a_parent_the_comparing_gates_are_unsupported_never_passed(
+    repo: Path, tmp_path: Path
+) -> None:
+    gate = runner.Gate("protected", True)
+    verify.gate_protected(_run(repo, tmp_path, parent="", changed=None), gate)
+    assert gate.status == runner.UNSUPPORTED
+    assert runner.verdict([gate]) == (runner.INCONCLUSIVE, 3)
+
+
+def test_the_profile_gate_refuses_a_profile_that_is_not_the_frozen_one(
+    repo: Path, tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.delenv(runner.PROFILE_HASH_VARIABLE, raising=False)
+    run = _run(repo, tmp_path)
+    free = runner.Gate("profile", True)
+    verify.gate_profile(run, free)
+    assert free.status == runner.PASS and "no frozen hash" in free.detail
+    run.args.expect_profile = run.profile.sha256.upper()
+    held = runner.Gate("profile", True)
+    verify.gate_profile(run, held)
+    assert (held.status, held.detail) == (runner.PASS, run.profile.id)
+    monkeypatch.setenv(runner.PROFILE_HASH_VARIABLE, "0" * 64)
+    run.args.expect_profile = ""
+    changed = runner.Gate("profile", True)
+    verify.gate_profile(run, changed)
+    assert changed.status == runner.FAIL and "is not the frozen profile" in changed.problems[0]
+
+
+def test_a_missing_required_tool_fails_the_run_before_anything_is_judged(
+    repo: Path, tmp_path: Path
+) -> None:
+    gate = runner.Gate("tools", True)
+    verify.gate_tools(_run(repo, tmp_path), gate)
+    assert gate.status == runner.FAIL
+    assert "tools/check.ps1: required by the profile and not in the project" in gate.problems
+
+
+def test_a_file_that_changes_during_a_run_fails_the_identity_gate(
+    repo: Path, tmp_path: Path
+) -> None:
+    run = _run(repo, tmp_path)
+    still = runner.Gate("identity", True)
+    verify.gate_identity(run, still)
+    assert still.status == runner.PASS
+    _write(
+        repo,
+        {
+            "scripts/core/rules.gd": "extends RefCounted\n# edited meanwhile\n",
+            "scripts/new.gd": "x",
+        },
+    )
+    moved = runner.Gate("identity", True)
+    verify.gate_identity(run, moved)
+    assert moved.status == runner.FAIL
+    assert moved.data["changed_during_run"] == ["scripts/core/rules.gd", "scripts/new.gd"]
+
+
+def _report(run: verify.Run) -> dict:
+    run.gates = [runner.Gate("identity", True, runner.PASS, started="t0", ended="t1", seconds=0.1)]
+    return verify.report_document(run, "t0")
+
+
+def test_a_report_fits_its_schema_and_goes_stale_when_the_tree_moves(
+    repo: Path, tmp_path: Path, monkeypatch, capsys
+) -> None:
+    _write(
+        repo, {"tools/verification/profile.json": (REPO / runner.PROFILE_PATH).read_text("utf-8")}
+    )
+    monkeypatch.setattr(kit_config, "REPO", repo)
+    run = _run(
+        repo, tmp_path, profile=runner.load_profile(repo), manifest=runner.source_manifest(repo)
+    )
+    document = _report(run)
+    assert schema.problems(document, "report") == []
+    assert (document["status"], document["exit_code"], document["final"]) == ("pass", 0, True)
+    assert document["source_tree_sha256"] == runner.digest(runner.source_manifest(repo))
+    runs = runner.runs_folder(repo, run.profile)
+    runner.write_json(runs / "t1" / runner.REPORT_NAME, document)
+    runner.write_json(
+        runs / runner.LATEST_NAME, {"run_id": "t1", "report": f"t1/{runner.REPORT_NAME}"}
+    )
+    assert verify.main(["report", "--json"]) == 0
+    assert json.loads(capsys.readouterr().out)["current"] is True
+    # The source moved: the report is about another tree and proves nothing about this one.
+    _write(repo, {"scripts/core/rules.gd": "extends RefCounted\n# later\n"})
+    assert verify.main(["report"]) == 1
+    said = capsys.readouterr().out.strip().splitlines()
+    # The old verdict is not repeated: the last line says what holds now.
+    assert said[-1].startswith("verify: STALE: the last report proves nothing now: it is about")
+    assert not any("PASSED" in line for line in said)
+    # A hand-written verdict that does not fit the schema is refused as well.
+    (repo / "scripts" / "core" / "rules.gd").write_text(
+        "extends RefCounted\n\n\nfunc one() -> int:\n\treturn 1\n", encoding="utf-8", newline="\n"
+    )
+    runner.write_json(runs / "t1" / runner.REPORT_NAME, {"status": "pass", "exit_code": 0})
+    assert verify.main(["report"]) == 1
+
+
+def test_usage_errors_exit_2_and_say_what_is_wrong(repo: Path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(kit_config, "REPO", repo)
+    assert verify.main(["doctor"]) == 2
+    assert "cannot read the verification profile" in capsys.readouterr().err
+    _write(repo, {"tools/verification/profile.json": '{"schema_version": 1}'})
+    assert verify.main(["run", "--changed"]) == 2
+    assert "does not fit its schema" in capsys.readouterr().err
+    with pytest.raises(SystemExit) as stopped:
+        verify.main(["run"])
+    assert stopped.value.code == 2

@@ -6,6 +6,9 @@ extends Node
 ##
 ## A sequence runs them too: {"type": "call", "action": "reset"}.
 ##
+## It also tells DevTools what the game's state is, so `devtools.py snapshot` and the
+## checkpoints of a tick schedule hold the board and not only what a caller thinks to ask for.
+##
 ## The DevTools autoload is looked up, not assumed, so the game also runs with the Agent
 ## DevTools plugin disabled. In a release build register_handler does nothing.
 
@@ -24,10 +27,12 @@ func _ready() -> void:
 	if _dev_tools != null:
 		_dev_tools.register_handler(BOARD_COMMAND, _on_board_command)
 		_dev_tools.register_handler(RESET_COMMAND, _on_reset_command)
+		_dev_tools.register_snapshot(_snapshot)
 
 
 func _exit_tree() -> void:
 	if _dev_tools != null:
+		_dev_tools.unregister_snapshot(_snapshot)
 		_dev_tools.unregister_handler(BOARD_COMMAND, _on_board_command)
 		_dev_tools.unregister_handler(RESET_COMMAND, _on_reset_command)
 
@@ -43,6 +48,16 @@ func _on_board_command(_args: Dictionary) -> Dictionary:
 		# Vector2i goes out as {"x", "y"}: DevTools converts reply data to JSON.
 		"data": {"size": board.size, "player": board.player, "moves": board.moves, "lamps": lamps},
 	}
+
+
+## The rules state: everything a replay must find again. A lamp's id is its cell, which
+## never changes; the slide and the pulse are looks, and stay out.
+func _snapshot() -> Dictionary:
+	var board: Board = _game.board
+	var lamps: Dictionary[String, bool] = {}
+	for cell: Vector2i in board.lamp_cells():
+		lamps["%d,%d" % [cell.x, cell.y]] = board.is_lit(cell)
+	return {"player": board.player, "moves": board.moves, "lamps": lamps, "paused": _game.paused}
 
 
 ## Lets a test sequence start from a known state, however the game was left.

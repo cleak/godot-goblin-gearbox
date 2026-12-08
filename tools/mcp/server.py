@@ -49,6 +49,10 @@ NODE = {"type": "string", "description": 'Node path: relative to the scene, or "
 ACTION = {"type": "string", "description": "Input action name (see input_actions)"}
 STRENGTH = {"type": "number", "description": "0.0-1.0, default 1.0"}
 STRICT = {"type": "boolean", "description": "Warnings fail too, default false"}
+CAPTURE = {
+    "type": "object",
+    "description": 'Node properties to read: {"nodes": [{"node": ".", "properties": ["score"]}]}',
+}
 
 
 class ToolError(ValueError):
@@ -200,6 +204,74 @@ TOOLS: tuple[Tool, ...] = (
         changes_game=True,
     ),
     Tool(
+        "input_schedule",
+        "Send inputs for named simulation steps and snapshot after named steps, all inside "
+        "the game, and wait for the result. Ticks count from 1 on the chosen clock. A clock "
+        "that stands still (a pause, a choice) ends it as 'blocked' unless on_block is "
+        "'wait'. Fields are documented in addons/agent_devtools/dev_tools_schedule.gd.",
+        {
+            "clock": {"type": "string", "description": "active_tick, physics_tick or game_tick"},
+            "fixture": {"type": "array", "items": {"type": "object"}},
+            "events": {"type": "array", "items": {"type": "object"}},
+            "checkpoints": {"type": "array", "items": {"type": "integer"}},
+            "capture": CAPTURE,
+            "on_block": {"type": "string", "description": "fail (default) or wait"},
+            "block_ticks": {"type": "integer"},
+            "timeout": {
+                "type": "number",
+                "description": "Seconds the schedule may take, default 60",
+            },
+        },
+        changes_game=True,
+    ),
+    Tool(
+        "input_schedule_cancel",
+        "End the running tick schedule and release every action DevTools holds.",
+        action="input_schedule_cancel",
+        timeout=5,
+        changes_game=True,
+    ),
+    Tool(
+        "capabilities",
+        "What this game and build support: clocks, features, and why each missing one is "
+        "off. With require, fails unless every named one is supported.",
+        {"require": {"type": "array", "items": {"type": "string"}}},
+        action="capabilities",
+    ),
+    Tool(
+        "snapshot",
+        "The game as it is now: every clock, the state the game registered, the node "
+        "properties asked for, and one digest of state and properties.",
+        {"capture": CAPTURE},
+        action="snapshot",
+    ),
+    Tool(
+        "events",
+        "The game's own events after a cursor (sequence number). Says how many older "
+        "ones are gone when the reader fell behind.",
+        {"after": {"type": "integer"}, "limit": {"type": "integer"}},
+        action="events",
+    ),
+    Tool(
+        "trace_start",
+        "Start recording the inputs DevTools sends, each with the step that first sees "
+        "it, and a snapshot every `every` steps. Fixture commands run first.",
+        {
+            "clock": {"type": "string", "description": "active_tick, physics_tick or game_tick"},
+            "fixture": {"type": "array", "items": {"type": "object"}},
+            "capture": CAPTURE,
+            "every": {"type": "integer"},
+        },
+        action="trace_start",
+        changes_game=True,
+    ),
+    Tool(
+        "trace_stop",
+        "Stop the recording and return the trace: fixture, inputs, checkpoints.",
+        action="trace_stop",
+        changes_game=True,
+    ),
+    Tool(
         "call",
         "Send any command by name, for example one the game registered with register_handler.",
         {"action": {"type": "string"}, "args": {"type": "object"}},
@@ -290,6 +362,12 @@ def run_sequence(project: Path, arguments: dict) -> dict[str, Any]:
     return tool_result(result)
 
 
+def run_schedule(project: Path, arguments: dict) -> dict[str, Any]:
+    schedule = {name: value for name, value in arguments.items() if name != "timeout"}
+    timeout = float(arguments.get("timeout", 60.0))
+    return tool_result(devtools.run_schedule(project, schedule, timeout))
+
+
 def run_logs(project: Path, arguments: dict) -> dict[str, Any]:
     log_path = devtools.get_mailbox_paths(devtools.get_user_data_path(project))["log"]
     if not log_path.exists():
@@ -320,6 +398,8 @@ def call_tool(name: str, raw_arguments: Any, project: Path) -> dict[str, Any]:
             return run_wait(project, arguments)
         if name == "input_sequence":
             return run_sequence(project, arguments)
+        if name == "input_schedule":
+            return run_schedule(project, arguments)
         if name == "logs":
             return run_logs(project, arguments)
         if name == "call":

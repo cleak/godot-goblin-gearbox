@@ -25,6 +25,7 @@ A sample game: light three lamps on a 7x5 grid. It exists to exercise the tools:
 | `scripts/core/` | Rules: pure `RefCounted`, no nodes | nothing |
 | `scripts/game/`, `main.tscn` | Nodes: input, drawing, DevTools commands | core |
 | `test/unit/`, `test/sequences/` | gdUnit4 suites; DevTools sequences (JSON) | any |
+| `spec/`, `test/property/`, `test/mutations/` | Task and requirement map; properties; mutants | |
 | `tools/`, `addons/`, `kit.json` | The kit and its config. `addons/gdUnit4/`: never edit | |
 
 ## Architecture (default)
@@ -48,13 +49,31 @@ A sample game: light three lamps on a 7x5 grid. It exists to exercise the tools:
 - Commit and push only when asked. Never force-push.
 - Keep changes that are not yours. No `git stash`: worktrees share it.
 
+## Verified workflow (default)
+
+- Read the current released task and `docs/verification.md`. Do not anticipate later tasks.
+- Map each changed behavior to a requirement ID and an executable public check.
+- For a new behavior or bug fix, record a behavioral failure before its implementation.
+  A parse error, missing fixture, empty suite or tool crash is not the required red.
+- Keep previously accepted requirements active unless the released task supersedes them.
+- Run narrow checks while iterating. Before handoff run the full verification profile.
+- Use ordinary input for at least one playable path. Fixture setup is not player evidence.
+- Record every seed, tick range and candidate identity needed to reproduce a failure.
+- Do not edit thresholds, exclusions, protected acceptance tests or visual approvals.
+- A refactor may use green-before/green-after evidence; explain the classification.
+- A required skipped, unsupported or inconclusive gate cannot be reported as passing.
+- Completion requires the verifier's current report, not a hand-written test summary.
+
 ## Done (default)
 
-1. A test added or tightened. A bug fix began with a failing test.
-2. `pwsh ./tools/check.ps1` green: no `-Changed`, no `-SkipTests`.
-3. Player-visible: runtime loop run, screenshot opened and described, `docs/feel.md` checklist.
-4. Docs the change made false are fixed, this file included.
-5. Report: files, each command with its outcome and test counts, what did not run and why.
+1. Current requirements and their regression checks pass. A bug fix began with a failing test.
+2. `pwsh ./tools/check.ps1` green, no `-Changed`, no `-SkipTests`, and
+   `uv run python tools/verify.py run --full` passes on this source tree.
+3. Player-visible: runtime evidence captured, each screenshot opened and described,
+   `docs/feel.md` checklist.
+4. Docs the change made false are fixed, this file and the requirement map included.
+5. Report: the candidate and run id, the verdict, actual test counts, costs, unresolved
+   findings, each command with its outcome, what did not run and why.
 
 # Kit
 

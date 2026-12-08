@@ -146,6 +146,68 @@ def test_all_gates_pass_quietly_and_in_order(tmp_path: Path) -> None:
     assert [call.split()[0] for call in _calls(root)] == list(STUB_GATES)
 
 
+def test_report_writes_the_same_run_as_json_and_changes_nothing_that_is_printed(
+    tmp_path: Path,
+) -> None:
+    root, env = _project(tmp_path, failing={"gdlint": 3})
+    plain = run_tool(root, "check.ps1", env=env)
+    (root / "calls.txt").unlink()
+    result = run_tool(root, "check.ps1", "-Report", "artifacts/check/report.json", env=env)
+    assert result.returncode == plain.returncode == 1
+    # The same table, the same verdict line: only the seconds differ.
+    assert _rows(result.stdout) == _rows(plain.stdout)
+    assert "check: FAILED (gdlint): 6 passed, 1 failed, 9 skipped" in result.stdout
+    report = json.loads((root / "artifacts" / "check" / "report.json").read_text("utf-8"))
+    assert (report["tool"], report["schema_version"]) == ("check.ps1", 1)
+    assert (report["verdict"], report["exit_code"]) == ("failed", 1)
+    assert report["counts"] == {"passed": 6, "failed": 1, "skipped": 9}
+    assert report["arguments"] == {
+        "fix": False,
+        "skip_tests": False,
+        "changed": False,
+        "path": "",
+        "gate_timeout_seconds": 900,
+        "test_timeout_seconds": 0,
+    }
+    assert [gate["name"] for gate in report["gates"]] == ALL_GATES
+    rows = {gate["name"]: gate for gate in report["gates"]}
+    # A gate that ran: what was started and how it ended.
+    assert (rows["gdlint"]["result"], rows["gdlint"]["exit_code"]) == ("FAIL", 3)
+    assert rows["gdlint"]["command"][-1].endswith("lint_gdscript.ps1")
+    assert rows["gdlint"]["log"] == "artifacts/check/gdlint.log"
+    assert rows["gdlint"]["timed_out"] is False
+    assert rows["project-lint"]["detail"] == "LINT_PROJECT_OK errors=0 warnings=0"
+    # A gate decided without starting anything: no command, no exit code.
+    skipped = rows["shader-lint"]
+    assert (skipped["result"], skipped["detail"]) == ("skipped", "no .gdshader files")
+    assert (skipped["command"], skipped["exit_code"], skipped["log"]) == ([], None, "")
+    # The tests leave what ran where the report says: a folder of this run's own.
+    assert report["tests"] == {"runner": "test.ps1", "reports": "artifacts/check/gdunit"}
+    assert _calls(root)[-1] == "tests -ReportDirectory artifacts/check/gdunit"
+
+
+def test_report_replaces_only_a_report_and_stays_inside_the_project(tmp_path: Path) -> None:
+    root, env = _project(tmp_path)
+    for target, said in (
+        (str(tmp_path / "elsewhere.json"), "must name a file inside the project"),
+        ("kit.json", "would replace a file that is not a check report"),
+        ("tools", "must name a file, not a folder"),
+    ):
+        refused = run_tool(root, "check.ps1", "-Report", target, env=env)
+        assert refused.returncode == 2, refused.stdout
+        assert f"check: -Report {said}" in refused.stdout
+        assert not (root / "calls.txt").exists()  # no gate ran
+    assert not (tmp_path / "elsewhere.json").exists()
+    assert json.loads((root / "kit.json").read_text("utf-8")) is not None
+    first = run_tool(root, "check.ps1", "-SkipTests", "-Report", "artifacts/r.json", env=env)
+    assert first.returncode == 0, first.stdout + first.stderr
+    report = json.loads((root / "artifacts" / "r.json").read_text("utf-8"))
+    assert report["arguments"]["skip_tests"] is True and report["tests"] is None
+    again = run_tool(root, "check.ps1", "-Report", "artifacts/r.json", env=env)
+    assert again.returncode == 0
+    assert json.loads((root / "artifacts" / "r.json").read_text("utf-8"))["tests"] is not None
+
+
 def test_project_folder_with_brackets_and_quotes_runs_every_gate(tmp_path: Path) -> None:
     """Start-Process reads its working directory as a wildcard pattern: in "[wip] game"
     a gate must still start."""
