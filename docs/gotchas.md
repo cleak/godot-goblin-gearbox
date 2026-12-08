@@ -85,7 +85,7 @@ No gate reports these unless the row says so.
 | One simulated press acts on two instances of a scene in one test | `Input` is one for the whole process: each instance that polls it in `_process` (`Input.is_action_just_pressed()`) sees the same press | Free the instance not under test, or set its `process_mode = Node.PROCESS_MODE_DISABLED` | `4.7.2` |
 | `wall-clock wait: await await_millis(50)` | A test waits on the clock. Also flagged: `OS.delay_msec`, `Time.get_ticks_msec`, `create_timer` | Wait for a signal, a flag, or a number of frames. A real exception: `# wallclock-ok: <reason>` on the line | `kit` |
 | `test 'test_hollow' has no assertion` | `lint_tests.ps1` counts `assert_*(`, `verify*(` and `fail(` | Assert. Name a shared helper `assert_<something>` | `kit` |
-| `"Class global scope" has more than 20 public methods (functions) (max-public-methods)` from `lint_gdscript.ps1`, on a suite | gdlint counts every function without a leading `_`: each `test_`, and hooks such as `before_test` and `after_test`. 20 pass, 21 fail | Split the suite by topic before it passes 20. A helper that is not an assert: `_name` | `kit` |
+| `"Global scope class" has more than 20 public methods (functions) (max-public-methods)` from `lint_gdscript.ps1`, on a suite (`"Class <Name>"` when it has a `class_name`) | gdlint counts every function without a leading `_`: each `test_`, and hooks such as `before_test` and `after_test`. 20 pass, 21 fail | Split the suite by topic before it passes 20. A helper that is not an assert: `_name` | `kit` |
 
 ## DevTools
 
