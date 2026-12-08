@@ -26,8 +26,9 @@ Three rules for every player-visible change:
   whole. If it shows its content over time, the first press makes it whole and picks nothing.
   Its pace and the settle are game time, the same at every motion scale: they decide what a
   press does. Its focus starts on the choice a mashed key may take safely (continue, retry;
-  never quit or spend). Where that choice is what a mashed key wants (a retry after a death),
-  the first press takes it.
+  never quit or spend). Where that choice is what a mashed key wants (a retry after a death) and
+  it opens whole, the first press takes it; one still showing its content becomes whole on that
+  press, as above.
 - It uses its own random numbers, never the seeded generator the rules use.
 - Every intensity has a scale the player can lower: motion, flash, shake, sound. With every
   scale at 0, each cue that carries information still shows: a shape, a number or a word, or a
@@ -177,7 +178,8 @@ One screenshot holds one frame, and motion is several. A sequence takes the beat
   `is_running()`). Await a few frames and assert the beat's progress has not moved (a hold's
   time left, a tween's `get_total_elapsed_time()`); resume and assert it ends. Prove a reveal:
   an early press makes it whole and picks nothing; a press within the settle after it became
-  whole by itself picks nothing; a press after the settle picks.
+  whole by itself picks nothing; a press after the settle picks. A retry that opens whole picks
+  on the first press.
 - Test the spring from 0 at rest toward 1: one 0.25 s frame lands within 1e-6 of where fifteen
   1/60 s frames do; six 0.5 s frames at stiffness 420, damping 12, end within 0.001 of 1; a NaN
   velocity returns (1, 0).

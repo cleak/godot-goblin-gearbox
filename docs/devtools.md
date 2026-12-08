@@ -58,10 +58,10 @@ uv run python tools/devtools.py quit
   display 99 and fails with `xvfb-run: error: Xvfb failed to start` when it is taken.
 - The game reads `GODOT_AGENT_SESSION` when it starts, so set it before the launch. A client
   takes it from the variable or from `--session <name>`. A new shell has neither: set one.
-  Without one, `quit` reaches only a game started with no session, such as the owner's run from
-  the editor, closes it and exits 0; with no such game it exits 3 (`GODOT_AGENT_SESSION=unset`).
-  Yours runs on. Before a `quit` from a new shell, check that `ping` prints the pid `wait`
-  printed.
+  Without one, `quit` reaches only a game whose session is unset or cleans to nothing (`.`),
+  such as the owner's run from the editor, closes it and exits 0; with no such game it exits 3
+  (`GODOT_AGENT_SESSION=unset`). Yours runs on. Before a `quit` from a new shell, check
+  that `ping` prints the pid `wait` printed.
 - One session, one game. Two games on one session answer each other's commands.
 - Open every screenshot. Each capture that was written prints `Screenshot saved: <path>`: the
   `screenshot` command, and every `screenshot` step of a sequence. One that could not be
@@ -190,15 +190,17 @@ failed step releases every held action. For the sample game:
 - `until` is `{"node", "property", "equals" | "ge" | "le"}`. `equals` takes any JSON value,
   read as the property's type. `ge` and `le` take numbers.
 - `seconds` is game time. `--timeout` is real time, 60 s unless given: a sequence that plays
-  longer, such as a whole timed round, needs a larger one, or it fails `timed out at step <n>`.
+  longer, such as a whole timed round, needs a larger one. Each step checks the deadline as it
+  starts and each wait or tap stops at it: `timed out at step <n>`. A `call` running when it
+  passes finishes first.
 - Start with a `call` to a command of your game that resets it. The sequence then passes
   however the game was left. The sample: `test/sequences/smoke.json`.
 - While the kit's tests are kept, its `pytest` gate plays `smoke.json` headless
   (`tools/tests/test_devtools_cli.py`): its one `screenshot` step comes last, and every step
   before it passes with no window. Captures of each beat go in a sequence of their own. It
-  copies only `project.godot`, `main.tscn`, `icon.svg`, `scripts/` and `addons/agent_devtools/`
-  (`tools/tests/_running_game.py`): a game that loads other files fails it however its
-  capture is placed.
+  copies only `project.godot`, `main.tscn`, `icon.svg`, `icon.svg.import`, `scripts/` and
+  `addons/agent_devtools/` (`tools/tests/_running_game.py`): a game that loads other files fails
+  it however its capture is placed.
 - Where the path is not what a sequence proves (a menu, a grid, a hand of cards), steps that
   walk to fixed places break when a seed changes the layout. Reach the target by meaning: a
   `call` step to a command of your own (`"action": "focus", "args": {"item": "<id>"}`), then

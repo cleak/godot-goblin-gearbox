@@ -55,8 +55,8 @@ Questions for the play critic. Each answer names the moment it saw.
 - Does input that ignores the screen win: one key mashed, one direction held? Try it from each
   likely start (each place a cursor rests, each spawn or checkpoint), not only the first. With
   discrete picks, measure the rate by a headless `--script` over the game's own rules on fixed
-  seeds: 10,000 tries give it to within a point. Its fix has a test that holds each start
-  under a ceiling written down for this game.
+  seeds: 10,000 tries on distinct seeds give it to within about a point, 19 times in 20. Its fix
+  has a test that holds each start under a ceiling written down for this game.
 - When was I last surprised? Ten minutes without is a finding.
 - Did anything hurt me that I could not have seen coming?
 - Could this moment sit unchanged in another game? What here is this game's own?

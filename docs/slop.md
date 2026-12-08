@@ -134,8 +134,9 @@ player sees or reads, and on any change that adds text, a colour, a cue, a comme
 - [ ] Every moving, flashing or glowing thing names its answer: an event (or the player's
   input), a state the player must notice now, or a choice written down for this game (its
   fiction or reference)?
-- [ ] The biggest cue kept for the rarest event, the quietest for the most frequent light one;
-  nothing in a menu moving at rest, and no HUD loop running all game?
+- [ ] Cues ranked by weight, the more frequent the quieter among events of like weight, and the
+  quietest for the most frequent cue of the lightest weight; nothing in a menu moving at rest,
+  and no HUD loop running all game?
 - [ ] One accent, colours named for roles, each full-screen effect with a reason and a scale?
 - [ ] Every visible string final, literal and in the game's words?
 - [ ] The slop gate passes, and the review ran on the diff with each finding settled?
