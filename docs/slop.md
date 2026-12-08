@@ -21,8 +21,8 @@ smallest reading and report it.
 
 | Smell | Fix | Bad | Good |
 |---|---|---|---|
-| A cue with no event; UI that loops at rest | Tie it to the event or state that starts it, or cut it | `save icon always spins` | `spins while saving` |
-| Every event gets every cue; one stock sound at one weight | Size each cue by its event's weight; the loudest for the rarest | `shake and one click on every step` | `tick on move, shake and chord on win` |
+| A cue with no event; UI that loops at rest or all game | Tie it to the event or state that starts it, or cut it. A state true all game (the clock runs) is none: take the stretch the player must notice | `save icon always spins`, `timer pulses all round` | `spins while saving`, `timer pulses in the last 15 s` |
+| Every event gets every cue; one stock sound at one weight | Rank each cue by its event's weight; between events of like weight the more frequent is quieter, and the most frequent cue of the lightest weight is the quietest (UI is lighter than game events: [feel.md](feel.md#starting-numbers)). Keep every level in one table of cue to level (a `const` or one resource), loudest first | `shake and one click on every step`, `pickup as loud as game over` | `tick on move, shake and chord on win` |
 | A fake wait: a splash timer or a loading bar that covers no work | Show progress only for work that runs | `3 s splash timer` | `title on the first frame` |
 
 ## UI, HUD and menus
@@ -40,7 +40,7 @@ smallest reading and report it.
 | Smell | Fix | Bad | Good |
 |---|---|---|---|
 | A template palette: Tailwind indigo and violet, Flat UI, flatuicolors.com, Material, Bootstrap, synthwave | Colours from this game's reference, each a named constant with its role. A template colour nudged a few steps is still one: the critic checks it | `Color("6366f1")` | `const LAMP_LIT := Color(...)` |
-| No roles; the engine's default theme and font | One accent, for what the player can act on or must notice; a theme and font chosen for this game | `accent on every border` | `accent on the next lamp` |
+| No roles; the engine's default theme and font | One accent, for what the player can act on now or must notice. A menu's focus mark hides, or drops to a non-accent colour where the player keeps a place in it (a hand during the other side's turn), while the menu takes no pick at all (a reveal before its settle: [feel.md](feel.md#limits)). A theme and font chosen for this game | `accent on every border`, `focus ring while the menu takes no pick` | `accent on the next lamp`, `ring shown once a press will pick` |
 | Gradient or aurora backgrounds, blur-behind (glass) panels, `TIME`-driven shimmer on static UI, particles on a HUD or menu layer | A flat colour or the game's own art behind still UI; particles answer an event | `GradientTexture2D` behind a menu | `the board, dimmed` |
 | The post stack: bloom, vignette, aberration, grain, CRT | Each with a reason and a player scale; two at most without the owner's yes | `glow, vignette, grain` everywhere | `glow on lit lamps, scaled` |
 | The stock indie look: cosy pastel on cream with a serif, neon synthwave, CRT with a pixel font | A reason that names the fiction, or a look taken from this game's reference | `CRT because retro` | `CRT: the game is a ship's console` |
@@ -56,6 +56,7 @@ serif, pixel font) is the same smell.
 | Leaks: file paths, kit and tool names; identifiers as labels; filler and default text | The player's task, not how the game was built; the bound key; the final words | `Saved to user://save.cfg`, `move_left`, `Label`, `[Insert name]` | `Saved`, `Left (A)`, `Lamps lit` |
 | Emoji as icons: fonts often lack the glyph and show a box | A texture in the game's style, or a word | U+2728 on the win label | `a drawn spark` |
 | Greetings for labels, stock fantasy names, BBCode effects on whole paragraphs | Headings are nouns, buttons verbs; names from the owner or the fiction | `Welcome, adventurer!`, `Eldoria` | `Options`, `[wave]` on one word |
+| One quantity in two notations; a glyph that draws smaller than the numbers beside it (a one-glyph fraction such as U+00BD) | One notation for each quantity on every screen, at the size of its neighbours | `1:30` on the HUD, `90 s` in the summary | `1:30` in both |
 
 ## What an agent writes
 
@@ -103,7 +104,7 @@ player sees or reads, and on any change that adds text, a colour, a cue, a comme
    it. Give it this page; the whole change: `git diff <base>` (the commit the task started
    from: committed, staged and unstaged edits) and each new file that
    `git status --short --untracked-files=all` lists as `??` (without the flag a new folder is
-   one line); the captures the runtime loop saved; and the gate's output.
+   one line); the captures the runtime loop saved after the last edit; and the gate's output.
 2. It reads every line the diff adds:
    - each string that can reach the screen, one built in code too (Text the player reads);
    - each colour, tween, particle, shader, light, sound and effect (The rule, Motion, Look);
@@ -115,14 +116,17 @@ player sees or reads, and on any change that adds text, a colour, a cue, a comme
 4. It answers, each with a capture or a file and line:
    - For each thing that moves, flashes or glows: which event, state the player must notice
      now, or choice written down for this game answers it?
-   - List the events by weight and their cues by intensity: do the two orders agree?
+   - List the events by weight, with how often each fires, and their cues by intensity: does
+     the order follow weight, with frequency breaking ties?
    - Cover the name: could this title screen, HUD, palette or font open another game?
-   - Where does the accent appear where the player can neither act nor needs to notice?
-   - Read every visible string as the player: what would they lose without it?
+   - Where or when does the accent show while the player can neither act nor needs to notice?
+   - Read every visible string as the player: what would they lose without it? Is each
+     quantity written one way, at the size of its neighbours?
    - A dull finding marked fixed: did the fix change a rule or level data, or only presentation?
    - Is each mark's reason true?
 5. Each finding gives where, the smell, the answer missing and the fix. It is settled by the fix
-   or by naming the answer; `It looks better` names none. The report lists each finding and what
+   (captured again when it moves or resizes anything: no test sees what it covers) or by
+   naming the answer; `It looks better` names none. The report lists each finding and what
    became of it. Rounds and the larger critics: [critique.md](critique.md).
 
 ## Checklist
@@ -130,7 +134,9 @@ player sees or reads, and on any change that adds text, a colour, a cue, a comme
 - [ ] Every moving, flashing or glowing thing names its answer: an event (or the player's
   input), a state the player must notice now, or a choice written down for this game (its
   fiction or reference)?
-- [ ] The biggest cue kept for the rarest event, and nothing in a menu moving at rest?
+- [ ] Cues ranked by weight, the more frequent the quieter among events of like weight, and the
+  quietest for the most frequent cue of the lightest weight; nothing in a menu moving at rest,
+  and no HUD loop running all game?
 - [ ] One accent, colours named for roles, each full-screen effect with a reason and a scale?
 - [ ] Every visible string final, literal and in the game's words?
 - [ ] The slop gate passes, and the review ran on the diff with each finding settled?

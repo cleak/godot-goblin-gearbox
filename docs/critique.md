@@ -23,8 +23,8 @@ The fix is a decision, a rule or something only this game has. Decoration added 
 
 ## Rules for a critic
 
-- Read-only. A critic runs the game and reads the project. It writes under `artifacts/`
-  only: one report, and the sequences and scripts that back it.
+- Read-only. A critic runs the game and reads the project. Its report is its final message,
+  not a file. It writes only the sequences and scripts that back it, under `artifacts/`.
 - Every finding has: where (a screenshot, a seed and the keys pressed, a file and line), why
   it matters to this game, a number, and a concrete fix that names the file.
 - No generic advice. No finding the critic did not verify.
@@ -52,6 +52,12 @@ Questions for the play critic. Each answer names the moment it saw.
 - The first five minutes: what did I do, and what did I want to do next?
 - Where did I wait with nothing to decide?
 - Is one choice always right? Then the others are decoration.
+- Does input that ignores the screen win: one key mashed, one direction held? Try it from each
+  likely start (each place a cursor rests, each spawn or checkpoint), not only the first. With
+  discrete picks, measure the rate by a headless `--script` over the game's own rules, on seeds
+  drawn at random as play draws them and kept with the script so it reruns: 10,000 tries give it
+  to within about a point, 19 times in 20. Its fix has a test that holds each start under a
+  ceiling written down for this game.
 - When was I last surprised? Ten minutes without is a finding.
 - Did anything hurt me that I could not have seen coming?
 - Could this moment sit unchanged in another game? What here is this game's own?
@@ -81,13 +87,15 @@ playtest by people.
 
 1. Write the brief: the game in a paragraph, the decisions since the last round, the rules
    above.
-2. Start the critics side by side, each with the brief and its own role.
+2. Start new critics side by side, each with the brief and its own role: none from the last
+   round.
 3. The lead merges the reports: one list, duplicates joined, ranked, committed. The next
    round reads it, and `artifacts/` is not kept. Accepted findings become tasks; questions
    go to the designer.
-4. The next round opens with a table of the last round's findings: fixed, partial or
-   regressed, each with evidence. A fix that went too far shows up here. A dull finding fixed
-   only in presentation (tweens, particles, shaders, colours, copy) is partial.
+4. The lead gives a critic of the next round the last round's findings only after its new
+   findings are in, in a second message; the critic then ends with a table of them: fixed,
+   partial or regressed, each with evidence. A fix that went too far shows up here. A dull
+   finding fixed only in presentation (tweens, particles, shaders, colours, copy) is partial.
 
 ## Scored rounds
 
@@ -107,15 +115,16 @@ When a round must give a grade that can be compared with the last one:
 ## A brief
 
 ```text
-You are a read-only critic: <role>. Do not edit the project. Write only under <report folder>.
-The game: <one paragraph>. The reference it aims at: <pictures or games>.
-Decided since last round: <list>. Last round's findings: <path>.
-First give the status of every earlier finding (fixed, partial, regressed) with evidence.
-Then rank at most fifteen new findings. Each has: severity, where, why it matters to this
+You are a read-only critic: <role>. Do not edit the project. Write only sequences and
+scripts, under <folder>. The game: <one paragraph>. The reference it aims at: <pictures or
+games>. Decided since last round: <list>.
+Rank at most fifteen new findings. Each has: severity, where, why it matters to this
 game, a number, a concrete fix naming the file. Then what must be kept.
 A finding only the designer can settle is a question with options.
+When your findings are in, you will be given last round's: then give the status of each
+(fixed, partial, regressed) with evidence.
 Capture with: <the runtime loop lines>. Your session: <name>.
-Stop only processes you started. Final message: ten lines and the report path.
+Stop only processes you started. Final message: the whole report.
 ```
 
 ## With the kit

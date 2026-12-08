@@ -20,12 +20,35 @@ Three rules for every player-visible change:
 - UI at rest is still. A Control moves for a focus, value or panel change, briefly; it loops
   only while a process is in flight, one input is awaited, or a state the player must notice
   now holds.
-- It never blocks input for more than about 0.12 s.
+- It never blocks input for more than about 0.12 s, with one exception: a choice that opens
+  while play keys may still be pressed (a results screen, a tally, a reward pick). It takes a
+  pick only after a short settle ([Starting numbers](#starting-numbers)) from the moment it is
+  whole. If it shows its content over time, the first press makes it whole and picks nothing.
+  Its pace and the settle are game time, the same at every motion scale: they decide what a
+  press does. Its focus starts on the choice a mashed key may take safely (continue, retry;
+  never quit or spend). Where that choice is what a mashed key wants (a retry after a death) and
+  it opens whole, the first press takes it; one still showing its content becomes whole on that
+  press, as above.
 - It uses its own random numbers, never the seeded generator the rules use.
-- Every intensity has a scale the player can lower: motion, flash, shake. At 0 the cue that
-  carries information stays (a sound, a colour, a number).
+- Every intensity has a scale the player can lower: motion, flash, shake, sound. With every
+  scale at 0, each cue that carries information still shows: a shape, a number or a word, or a
+  colour beside one of them. A scale's preview (a shake sample) is no stronger than its
+  strongest use in play.
 - With more than one player it is local: one player's hit-stop or shake never slows or moves
   another's game. Never change `Engine.time_scale` for it.
+- Where the rules move on at once (the next round, the next card), a view that only reports the
+  result holds it for its payoff, then follows. A view the player reads or acts on next shows
+  the rules' content at once (which item sits where, the value to beat); where it also reports
+  the result, the result plays over it as a stamp or pop-up. It may still move into place, and a
+  press acts on the item drawn under the focus.
+- Pause holds every beat in flight with the rules: each tween, timer, animation and process
+  callback (`_process`, `_physics_process`) of a view of play ([In Godot](#in-godot)). The pause
+  menu, and any view the player uses while paused, runs on.
+- A UI panel, card, message or HUD pop-up never covers the next read: what the player must read
+  or act on next (the new card, the focused control, the counter that just changed). One
+  finished while it still slides in shows its result at its resting place. One that leaves heads
+  where it goes (off-screen, a pile, a counter) on a path clear of the next read, and is gone
+  within its beat.
 
 ## The twelve principles
 
@@ -60,6 +83,7 @@ Tune each one in play. They are where to begin, not a standard.
 | Drop and pickup | Fall on an arc, bounce, squash; fly to the player on a curve |
 | Alert mark | Scale 0 to 1.3 to 1 with a small wobble |
 | Something placed or built | A snap on a spring, a squash on landing, a puff, a thud |
+| Reveal settle | 0.35 s from a reveal being whole until a press picks |
 | Sound | Every beat has one, as loud as the beat is heavy: UI quieter than game events. Vary its pitch by 5 to 10 percent |
 
 ## In Godot
@@ -79,12 +103,14 @@ func squash(node: Node2D, y: float = 0.82, seconds: float = 0.04) -> Tween:
 	return tween
 ```
 
-A damped spring for whatever follows something else. Call it once a frame and keep both
-numbers. At 60 frames a second, stiffness 180 with damping 14 overshoots once, by about 12
-percent (10 at 30 frames, 14 at 144), and stays within 2 percent of the target from 0.4 s on:
+A damped spring for whatever follows something else. Call it once a frame with that frame's
+`delta` and keep both numbers. Stiffness 180 with damping 14 overshoots once, by about 14
+percent, and stays within 3 percent of the target from about 0.4 s on. It steps in pieces of at
+most 1/240 s and counts at most 0.25 s of a frame. Stepped once a frame instead, this spring
+diverges on frames over about 0.09 s, and a stiffer one sooner:
 
 ```gdscript
-## Returns the new value in x and the new velocity in y.
+## Returns the new value in x and the new velocity in y. Any `delta` is safe.
 static func spring_step(
 	value: float,
 	velocity: float,
@@ -93,10 +119,30 @@ static func spring_step(
 	stiffness: float = 180.0,
 	damping: float = 14.0
 ) -> Vector2:
-	var acceleration: float = stiffness * (target - value) - damping * velocity
-	var next_velocity: float = velocity + acceleration * delta
-	return Vector2(value + next_velocity * delta, next_velocity)
+	var left: float = minf(delta, 0.25)
+	while left > 0.0:
+		var piece: float = minf(left, 1.0 / 240.0)
+		var acceleration: float = stiffness * (target - value) - damping * velocity
+		velocity += acceleration * piece
+		value += velocity * piece
+		left -= piece
+	if not (is_finite(value) and is_finite(velocity)):
+		return Vector2(target, 0.0)
+	return Vector2(value, velocity)
 ```
+
+Clamp a font size taken from motion to a fixed range: each size caches its glyphs, and a
+runaway size slows the very frames that drive it.
+
+Pause: `set_process(false)` stops a view's `_process` and nothing else: not
+`_physics_process`, an `AnimationPlayer` or particles. `process_mode =
+Node.PROCESS_MODE_DISABLED`, or `get_tree().paused` on a pausable node, also stops the children
+that inherit its mode, their `Timer` nodes and the tweens they made with `create_tween()`. A
+`get_tree().create_tween()` or `create_timer()` ignores `process_mode`, so neither stops for a
+view's pause. The tween stops with `get_tree().paused`; the timer runs on unless made with
+`process_always` (its second argument) false. So time a beat with a node's own `create_tween()`
+(`tween_interval`, then `tween_callback`); where that node runs on while paused, `pause()` the
+tween with the game, `play()` it on resume.
 
 ## Proving it
 
@@ -118,12 +164,25 @@ One screenshot holds one frame, and motion is several. A sequence takes the beat
 }
 ```
 
-- Time the waits to your own durations: `seconds` is game time.
+- Time the waits to your own durations: `seconds` is game time. Capture 0.3 to 1.0 s after
+  each event that sends something away or pops something up: it is still on screen then, over
+  the next read or not.
 - Open every picture and say what each one shows: [devtools.md](devtools.md).
-- Keep each scale a plain property of a named node (`motion_scale`, `flash_scale`): a
-  sequence can assert it and a test can set it.
+- Keep each scale and each hold a plain property of a named node (`motion_scale`,
+  `flash_scale`, `holding`): a sequence can assert it and a test can set a scale.
 - Prove the first limit with a test: the same inputs with motion at 0 and at 1 leave the
   rules in the same state.
+- Prove pause with a test, with no clock wait: start a beat, pause, and assert each view of play
+  cannot advance, by the means it was paused (`can_process()` false under `process_mode` or a
+  paused tree; `is_processing()` false after `set_process(false)`; a tween you `pause()`d not
+  `is_running()`). Await a few frames and assert the beat's progress has not moved (a hold's
+  time left, a tween's `get_total_elapsed_time()`); resume and assert it ends. Prove a reveal:
+  an early press makes it whole and picks nothing; a press within the settle after it became
+  whole by itself picks nothing; a press after the settle picks. A retry that opens whole picks
+  on the first press.
+- Test the spring from 0 at rest toward 1: one 0.25 s frame lands within 1e-6 of where fifteen
+  1/60 s frames do; six 0.5 s frames at stiffness 420, damping 12, end within 0.001 of 1; a NaN
+  velocity returns (1, 0).
 
 ## Checklist
 
@@ -134,6 +193,8 @@ One screenshot holds one frame, and motion is several. A sequence takes the beat
 - [ ] Every moving, flashing or glowing thing names what it answers: an event (or the player's
   input), a state the player must notice now, or a choice written down for this game (its
   fiction or reference); nothing on the HUD moves at rest? ([slop.md](slop.md))
-- [ ] Every intensity behind a scale, and the game readable with the scales at 0?
+- [ ] Every intensity behind a scale, and every cue readable with every scale at 0?
 - [ ] Presentation only: state, saves and other players untouched?
+- [ ] Pause holds every beat; where the rules move on at once, a result holds for its payoff;
+  nothing covers the next read?
 - [ ] The beats captured, opened and described?

@@ -17,7 +17,7 @@ class Sample:
 		_numbers: Array[int],
 		_cells: Array[Vector2i],
 		_nodes: Array[Node],
-		_boards: Array[Board],
+		_suites: Array[GdUnitTestSuite],
 		_named: Dictionary[StringName, float],
 		_plain: Array,
 		_loose: Dictionary[String, Variant]
@@ -218,7 +218,7 @@ func test_typed_templates_follow_the_declared_parameters() -> void:
 	var converted: Array = []
 	var given: Array = [[1.0], [[2.0, 3.0]], [], [], {"a": 1.0}, [1.0], {"k": [1.0]}]
 	assert_str(DevState.method_arguments(sample, "typed", given, converted)).is_equal(
-		"argument 4 (_boards): an Array[Board] cannot be sent as JSON"
+		"argument 4 (_suites): an Array[GdUnitTestSuite] cannot be sent as JSON"
 	)
 
 
