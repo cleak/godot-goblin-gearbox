@@ -21,6 +21,23 @@
   down for this game, and is sized by its weight; UI is still at rest. `docs/critique.md`: the
   visual critic's slop pass; decoration is no fix for dull; new marks are read.
   `docs/assets.md`: a look anyone could have made.
+- **Lessons from a UI-heavy game.** `docs/feel.md`: the spring sample steps in pieces of at most
+  1/240 s, so one slow frame no longer throws it; pause holds every beat in flight; a view that
+  only reports a result holds it for its payoff, and one the player acts on never lags; a
+  choice that opens mid-play becomes whole on the first press and picks after a settle; nothing
+  that pops up or leaves covers the next read; each cue still shows with every scale at 0, and
+  a scale's preview is no stronger than play; a font size taken from motion is clamped.
+  `docs/slop.md`: among cues of like weight, the more frequent is quieter; no HUD loop all
+  game; one notation for each quantity; the focus mark leaves the accent while a press would do
+  nothing; a fix that moves or resizes something is captured again.
+  `docs/critique.md`: new critics each round, the report as the critic's final message, and
+  the rate at which input that ignores the screen wins. `docs/devtools.md` and
+  `docs/gotchas.md`: a `quit` with no session, long sequences and `--timeout`, the one capture
+  in `smoke.json`, sequences that reach a target by meaning, one press acting on two scenes in
+  a test, the 20-method limit on a suite, and two PowerShell traps.
+- **Kit test.** `test/kit/devtools/test_devtools_state.gd` named the sample game's `Board`
+  class, so a project that replaced the sample failed the type check on a kit test. It uses
+  `GdUnitTestSuite`.
 - **Sample game.** Its own palette, written down beside the colours in
   `scripts/game/game.gd`: lamps at night, a flagstone floor, cold iron lamps, the lit lamp the
   one warm colour, the player the one bright blue. The night around the board is the clear colour
