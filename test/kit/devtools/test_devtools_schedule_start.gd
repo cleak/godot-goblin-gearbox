@@ -142,6 +142,24 @@ func test_a_schedule_takes_the_id_its_client_chose() -> void:
 	assert_bool(Input.is_action_pressed(ACTION)).is_false()
 
 
+## An id stays used when the status of its schedule is no longer kept: a cancel that comes
+## late and names it must never find another schedule under that name.
+func test_an_id_is_not_given_out_again_after_its_status_is_gone() -> void:
+	await get_tree().process_frame
+	var mine: String = "00000000deadbeef"
+	var first: Dictionary = await _dev_tools.execute("input_schedule", {"schedule_id": mine})
+	assert_bool(first["success"]).is_true()
+	for _other: int in range(33):
+		await _dev_tools.execute("input_schedule", {})
+	var gone: Dictionary = await _dev_tools.execute("input_schedule_status", {"schedule_id": mine})
+	assert_bool(gone["success"]).is_false()
+	var again: Dictionary = await _dev_tools.execute("input_schedule", {"schedule_id": mine})
+	assert_bool(again["success"]).is_false()
+	assert_str(str(again["message"])).is_equal(
+		"Schedule %s exists already: an id names one schedule" % mine
+	)
+
+
 func _frames(count: int) -> void:
 	for _frame: int in range(count):
 		await get_tree().process_frame

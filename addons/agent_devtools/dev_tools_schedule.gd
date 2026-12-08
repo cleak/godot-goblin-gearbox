@@ -109,6 +109,10 @@ var _run: Run = null
 var _starting: Run = null
 ## Schedule id -> its status, oldest first.
 var _schedules: Dictionary = {}
+## Every id a start was given, for as long as DevTools runs: an id names one schedule, also
+## one that was cancelled before it began or whose status is no longer kept. A cancel that
+## comes late and names it finds no other schedule under that name.
+var _used_ids: Dictionary = {}
 
 
 ## `host` is a node inside the tree (the DevTools autoload).
@@ -200,12 +204,14 @@ func _cmd_schedule(args: Dictionary) -> Dictionary:
 func _take_id(args: Dictionary, run: Run) -> String:
 	var chosen: String = str(args.get("schedule_id", ""))
 	if chosen.is_empty():
-		run.id = "%08x" % (randi() & 0xFFFFFFFF)
-		return ""
-	if chosen.length() < 8 or chosen.length() > 32 or not chosen.is_valid_hex_number():
+		chosen = "%08x" % (randi() & 0xFFFFFFFF)
+		while _used_ids.has(chosen):
+			chosen = "%08x" % (randi() & 0xFFFFFFFF)
+	elif chosen.length() < 8 or chosen.length() > 32 or not chosen.is_valid_hex_number():
 		return "'schedule_id' is 8 to 32 hex digits"
-	if _schedules.has(chosen):
+	elif _used_ids.has(chosen):
 		return "Schedule %s exists already: an id names one schedule" % chosen
+	_used_ids[chosen] = true
 	run.id = chosen
 	return ""
 
