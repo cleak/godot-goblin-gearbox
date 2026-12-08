@@ -23,7 +23,7 @@
     "properties": {"type": "array", "items": {"$ref": "#/$defs/property"}}
   },
   "$defs": {
-    "test": {"type": "string", "pattern": "^[^:]+\\.gd::test_[A-Za-z0-9_]+$"},
+    "test": {"type": "string", "pattern": "^(?:res://)?[^:]+\\.gd::test_[A-Za-z0-9_]+$"},
     "requirement": {
       "type": "object",
       "additionalProperties": false,

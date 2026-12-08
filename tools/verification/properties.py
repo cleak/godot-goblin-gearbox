@@ -110,9 +110,18 @@ def assess(
     seeds = sorted({row["seed"] for row in rows})
     found.seed = seeds[0] if len(seeds) == 1 else None
     found.status = runner.FAIL if found.problems else runner.PASS
-    ran = sum(row["cases"] for row in rows)
+    ran = sum(cases_run(row) for row in rows)
     found.detail = f"{len(promised)} property(ies), {len(rows)} run(s), {ran} case(s)"
     return found
+
+
+def cases_run(row: Mapping) -> int:
+    """The cases one run of a property went through. `cases` is the bound it was given: a
+    run that held the rule went through them all, and one that broke it stopped at
+    `failing_case`, which counts from 0."""
+    if row["outcome"] != PASSED and 0 <= row["failing_case"] < row["cases"]:
+        return row["failing_case"] + 1
+    return row["cases"]
 
 
 def _hold(

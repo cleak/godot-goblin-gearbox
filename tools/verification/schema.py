@@ -91,6 +91,20 @@ def _is(value: Any, name: str) -> bool:
     return isinstance(value, TYPES[name])
 
 
+def _same(value: Any, other: Any) -> bool:
+    """Whether two JSON values are equal. Python's `True == 1` is not asked: in JSON true
+    is no number, here as in `_is`, at any depth of a list or an object."""
+    if isinstance(value, bool) or isinstance(other, bool):
+        return isinstance(value, bool) and isinstance(other, bool) and value == other
+    if isinstance(value, list) and isinstance(other, list):
+        return len(value) == len(other) and all(
+            _same(left, right) for left, right in zip(value, other, strict=True)
+        )
+    if isinstance(value, dict) and isinstance(other, dict):
+        return value.keys() == other.keys() and all(_same(value[key], other[key]) for key in value)
+    return bool(value == other)
+
+
 def _at(place: str, key: str | int) -> str:
     if isinstance(key, int):
         return f"{place}[{key}]"
@@ -122,9 +136,9 @@ def _check(value: Any, schema: dict, root: dict, place: str, found: list[str]) -
         if not any(_is(value, name) for name in wanted):
             found.append(f"{where}: must be {' or '.join(wanted)}, got {json.dumps(value)[:60]}")
             return
-    if "const" in schema and value != schema["const"]:
+    if "const" in schema and not _same(value, schema["const"]):
         found.append(f"{where}: must be {json.dumps(schema['const'])}")
-    if "enum" in schema and value not in schema["enum"]:
+    if "enum" in schema and not any(_same(value, item) for item in schema["enum"]):
         allowed = ", ".join(json.dumps(item) for item in schema["enum"])
         found.append(f"{where}: must be one of {allowed}; got {json.dumps(value)[:60]}")
     if isinstance(value, str):

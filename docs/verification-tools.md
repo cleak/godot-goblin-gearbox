@@ -16,7 +16,7 @@ what is measured and what is not. The workflow is in [verification.md](verificat
 | `run --full` | Every gate, once. The verdict |
 | `mutate --changed` \| `--all` \| `--id <id>` | Mutants in a copy of the candidate: of the changed files, all, or the named ones |
 | `replay --trace <file> [--timeout <s>] [--session <name>]` | Plays a recorded trace in the running game and names the first step at which the runs part |
-| `report [--json]` | The last run. When the tree or the profile changed since: exit 1, and the last line is `verify: STALE`, not the old verdict |
+| `report [--json]` | The last run. When the tree or the profile changed since: exit 1, and the last line is `verify: STALE`, not the old verdict. With `--json`, stdout stays one JSON document: it holds `current` (false) and `stale_because`, and the `STALE` line goes to stderr |
 
 Every command takes `--parent <rev>`. `run` also takes `--authorized <file>` (the owner's
 authorization, outside the project), `--expect-profile <sha256>` and `--seed <n>` (the base
@@ -37,22 +37,26 @@ In the order `run --full` runs them. `run --changed` leaves out the ones marked 
 |---|---|---|
 | `tools` | yes | Every file under `required_tools` exists; `pwsh`, `git`, `uv` and Godot are found. A missing file fails; a missing program is `tool_error` |
 | `profile` | yes | The profile's SHA-256 is the one given with `--expect-profile` or `VERIFY_PROFILE_SHA256`. With none given it passes and says nothing held it |
-| `check` | yes | `tools/check.ps1 -Report` ran without `-SkipTests`, `-Fix` or `-Path`, and every gate passed: the ones the profile lists, which must be there, and any other gate `check.ps1` ran. A skipped gate counts only for the reason the profile declared (`check.not_applicable`) |
+| `check` | yes | `tools/check.ps1 -Report` ran without `-SkipTests`, `-Fix` or `-Path`, and every gate passed: the ones the profile lists, which must be there, and any other gate `check.ps1` ran. A skipped gate counts only for the reason the profile declared (`check.not_applicable`). No report, or one that cannot be read, is `tool_error` |
 | `tests` | yes | Every test function found was run and passed: none `missing`, none `skipped` |
 | `requirements` | yes | The registry holds: [verification.md](verification.md#the-registry) |
 | `protected` | yes | No protected path, section or existing mutant file differs from the parent without authorization |
-| `red-green` | yes | Each new test of a `red_green` rule has a red on the parent and passed in this run |
+| `red-green` | yes | Each new test of a `red_green` rule has a red on the parent and passed in this run. A run on the parent that was killed at its limit or left no report judged nothing: `tool_error`, unless another new test was judged and has no red |
 | `properties` | yes | Each promised property left a passing row inside the profile's bounds |
 | `mutation` | no | Every critical mutant killed, none unresolved or broken, each new `sensitivity` test killed one |
 | `runtime` | no | Every scenario passed in a rendered game, with a screenshot, and no engine error |
 | `complexity` | no | Advice. No function above the profile's maximum; `unsupported` when a file could not be measured |
 | `coverage`, `crap` | no | Advice. `unsupported`: see What is measured |
-| `identity` | yes | No input file changed while the run was under way |
+| `identity` | yes | The input files are, after the gates, what they were before them, and the profile the run read is the one listed: [the source digest](#the-source-digest) says what that proves |
 
 A gate's status is `pass`, `fail`, `tool_error` (the tool broke: nothing was judged),
 `unsupported` (this machine or stack cannot judge it), `not_applicable` (a rule declared
 before the run says it has no subject) or `not_run`. Only `pass` and `not_applicable` let a
 required gate through. `tools/verification/profile.json` says which gates are required.
+
+A gate that compares with the parent revision (`requirements`, `protected`) is `tool_error`
+when git cannot read a file of that revision. Only git's own answer that the revision holds
+no such file counts as "the parent had none": a first registry, a new file.
 
 ## The report
 
@@ -94,6 +98,18 @@ is the SHA-256 over `<path>` NUL `<sha256>` newline for each path in byte order.
 
 The digest is taken before the gates and compared after them. Line endings are part of the
 bytes: `.gitattributes` keeps them the same on every system.
+
+What the `identity` gate proves, and what it cannot. The gates read the working tree, not a
+frozen copy of it; the files are listed once before the first gate and once after the last.
+
+- Proved: at both moments every input file had the listed bytes, and the profile the run
+  read at its start is the listed one. A profile edited between that read and the first
+  listing fails the gate.
+- Not proved: that no file changed in between. A file edited while a gate ran and put back
+  before the second listing leaves both listings equal, and a gate may have judged the other
+  bytes. `kit.json` is read before the first listing as well, and nothing compares it.
+- So: nobody edits the tree during a run. Where that cannot be taken on trust, the run
+  belongs in a checkout nobody else writes: [verification.md](verification.md#what-a-pass-proves).
 
 ## The profile
 
@@ -151,10 +167,12 @@ branches and a known answer. Until then the row stays `unsupported`.
 | `arguments` | `fix`, `skip_tests`, `changed`, `path`, `gate_timeout_seconds`, `test_timeout_seconds` |
 | `godot`, `started`, `ended`, `seconds` | The binary and the times |
 | `verdict`, `exit_code`, `counts` | `passed` or `failed`; `passed`, `failed`, `skipped` gates |
-| `gates[]` | `name`, `result` (`pass`, `FAIL`, `skipped`), `seconds`, `detail`, `command`, `exit_code`, `timed_out`, `ended`, `log` |
+| `gates[]` | `name`, `result` (`pass`, `FAIL`, `skipped`), `seconds`, `detail`, `command`, `exit_code` (`null` for a gate that was decided without a program, or whose program could not start), `timed_out`, `ended`, `log` |
 | `tests` | `runner` and where its results are: `reports` (gdUnit4's results under `artifacts/check/gdunit/`) or `report` (`artifacts/check/tests.json`, with `-Changed`) |
 
-`uv run python tools/test_shards.py --inventory <file>` writes what it found, chose and ran.
+The report may not be one of the files the run writes itself (`artifacts/check/tests.json`, the results under `artifacts/check/gdunit/`, a gate's log). Two `-Report` runs in one checkout must not overlap: they share those files.
+
+`uv run python tools/test_shards.py --inventory <file>` writes what it found, chose and ran. A run that could not start (exit 2) writes none and leaves no older one. A run that was stopped still says what its finished shards reported, and names the others under `broken_shards`.
 
 | Field | Holds |
 |---|---|
@@ -232,6 +250,9 @@ A schedule file for `devtools.py input schedule <file>`; the sample's is
 | `capture` | Node properties a snapshot also reads: `{"nodes": [{"node", "properties"}]}` |
 | `on_block`, `block_ticks` | `fail` (default) or `wait`; how many steps without progress count as standing still (120) |
 
+The time limit is the command's `--timeout`, not a key of the file: the schema refuses a
+`timeout` there, which the command would replace with its own.
+
 The status holds `status` (`passed`, `failed`, `blocked`, `timed_out`, `cancelled`), `begin`
 and `end` with every clock, `completed_ticks`, `blocked` and `blocked_reason`, each event
 `sent` with the clocks at that moment, and each checkpoint with `exact` and its snapshot.
@@ -282,7 +303,7 @@ trace keeps), `truncated`, `changed_after_last_step`, `mid_step_inputs`, `addon_
 | For | Promise |
 |---|---|
 | Rules state: integers, ids, counts, what the game puts in its snapshot | The same inputs on the same steps give the same digest at every checkpoint, on the same engine build. Otherwise the replay names the first step that differs and the paths that differ, or says that the difference lies past where a snapshot cuts a list |
-| Game events | The recorded events come again, in order, with the same data: compared by `digest`, so also past where `data` is shown cut. Those of the steps count, from the first checkpoint to the last on both sides: what the game emits after the schedule ended stands in for nothing. `events_lost`, exit 3, when the game let go of the replay's first events before they were read (it keeps the newest 1024) |
+| Game events | The recorded events come again, in order, with the same data: compared by `digest`, so also past where `data` is shown cut. Those of the steps count, from the first checkpoint to the last on both sides: what the game emits after the schedule ended stands in for nothing. An event the replay emits there beyond the recorded ones is a difference too, unless the trace says `events_complete` false: then the kept events are compared and no more. `events_lost`, exit 3, when the game let go of the replay's first events before they were read (it keeps the newest 1024) |
 | Bodies the physics engine moves | Nothing across engine builds, settings or platforms. A fixed step and a seed do not make physics bitwise equal. Keep positions out of the snapshot and assert them with a range in a sequence |
 | Randomness | Only what the snapshot holds. A game that restores a run in the middle keeps its generator's state there, not the first seed, and keeps gameplay and cosmetic generators apart |
 | Another schema version, engine build or project; a clock the game lacks; a cut-short recording; one with `changed_after_last_step` | `unsupported`, exit 3. Not tried, never reread as something else |

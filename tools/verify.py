@@ -44,8 +44,10 @@ policy. 2 usage or configuration: arguments, the profile, the registry. 3 no req
 gate failed and one could not be judged: a tool broke, or this machine cannot measure it.
 
 The verdict is only as independent as the place it runs in. An agent that can edit this
-file can edit its verdict: an operator runs the same command from a copy of the tools
-the agent cannot write, on the candidate's commit, and compares the two reports.
+file can edit its verdict. This file judges the tree it lies in and takes no other root:
+a copy of the tools alone would judge that copy. So an operator checks the candidate's
+commit out where the agent cannot write, lays their frozen copy of the kit over it, runs
+the same command there and compares the two reports: docs/verification.md.
 """
 
 from __future__ import annotations
@@ -228,7 +230,16 @@ def gate_check(run: Run, gate: runner.Gate) -> None:
         )
         return
     gate.artifacts.append(runner.artifact(run.root, report))
-    document = runner.read_json(report)
+    try:
+        document = runner.read_json(report)
+        if not isinstance(document, dict):
+            raise runner.UsageError(f"{report} holds no JSON object")
+    except runner.UsageError as error:
+        # check.ps1 wrote this file, not the user: one it cut short is a broken tool, and
+        # the run goes on to its report. A usage error would end the run without one.
+        gate.status = runner.TOOL_ERROR
+        gate.problems.append(f"the report of check.ps1 cannot be read: {error}")
+        return
     gate.data = {"verdict": document["verdict"], "arguments": document["arguments"], "gates": []}
     asked = document["arguments"]
     if asked["skip_tests"] or asked["fix"] or asked["path"] or asked["changed"] == run.full:
@@ -291,14 +302,19 @@ def gate_tests(run: Run, gate: runner.Gate) -> None:
         return
     try:
         if evidence["runner"] == "test.ps1":
-            run.inventory = _inventory_of_reports(run, run.root / evidence["reports"])
+            inventory = _inventory_of_reports(run, run.root / evidence["reports"])
         else:
             held = runner.read_json(run.root / evidence["report"])
-            run.inventory = {"counts": held["counts"], "suites": held["suites"]}
+            misfit = suite_inventory.shape_problem(held)
+            if misfit:
+                raise ValueError(f"{evidence['report']} is no test inventory: {misfit}")
+            inventory = {"counts": held["counts"], "suites": held["suites"]}
     except (runner.UsageError, ValueError, KeyError) as error:
         gate.status = runner.TOOL_ERROR
         gate.problems.append(f"the record of the tests cannot be read: {error}")
         return
+    # Kept only once it can be read: the gates after this one and the run's report read it too.
+    run.inventory = inventory
     counts = run.inventory["counts"]
     gate.data = {"counts": counts, "runner": evidence["runner"]}
     gate.problems = suite_inventory.problems(run.inventory, every_suite=run.full)
@@ -311,19 +327,9 @@ def gate_tests(run: Run, gate: runner.Gate) -> None:
 
 
 def _inventory_of_reports(run: Run, reports: Path) -> dict:
-    """The inventory of a full run, from gdUnit4's results.xml under `reports`."""
-    test_shards.CONFIG = run.config
-    found = test_shards.find_suites(test_shards.default_roots())
-    outcomes: dict[str, dict[str, str]] = {}
-    owners = {reported: suite for suite, reported in found.reports.items()}
-    for result in test_shards.parse_results(reports):
-        # A suite whose tests are all inherited reports under its base's file name.
-        suite = result.path if result.path in found.suites else owners.get(result.path, result.path)
-        held = outcomes.setdefault(suite, {})
-        for name, outcome in result.outcomes.items():
-            held[name] = suite_inventory.worst(held.get(name, outcome), outcome)
-    selected = dict.fromkeys(found.suites, "every suite")
-    return suite_inventory.build(run.config, found.suites, selected, outcomes)
+    """The inventory of a full run, from gdUnit4's results.xml under `reports`. The test
+    runner matches results to suites, as for a run of its own."""
+    return test_shards.inventory_of_reports(run.config, reports)
 
 
 def gate_requirements(run: Run, gate: runner.Gate) -> None:
@@ -336,24 +342,33 @@ def gate_requirements(run: Run, gate: runner.Gate) -> None:
             f"no requirement registry at {shown}: verify.py plan lists what it needs"
         )
         return
-    before = runner.file_at(run.root, run.parent, shown) if run.parent else None
-    parent_registry = None
-    if before is not None:
-        with contextlib.suppress(runner.UsageError):
-            parent_registry = requirements.parse(before, f"{shown} of the parent revision")
     retired = {requirements.normal(row["test"]) for row in run.authorization["retired_tests"]}
-    run.assessment = requirements.assess(
-        run.registry,
-        root=run.root,
-        pattern=run.profile.data["requirement_id"],
-        test_root=run.config.test_root,
-        parent=parent_registry,
-        parent_file=lambda name: runner.file_at(run.root, run.parent, name) if run.parent else None,
-        changed=run.changed,
-        inventory=run.inventory,
-        every_test=run.full,
-        retired=retired,
-    )
+    try:
+        before = runner.file_at(run.root, run.parent, shown) if run.parent else None
+        parent_registry = None
+        if before is not None:
+            with contextlib.suppress(runner.UsageError):
+                parent_registry = requirements.parse(before, f"{shown} of the parent revision")
+        run.assessment = requirements.assess(
+            run.registry,
+            root=run.root,
+            pattern=run.profile.data["requirement_id"],
+            test_root=run.config.test_root,
+            parent=parent_registry,
+            parent_file=lambda name: (
+                runner.file_at(run.root, run.parent, name) if run.parent else None
+            ),
+            changed=run.changed,
+            inventory=run.inventory,
+            every_test=run.full,
+            retired=retired,
+        )
+    except runner.ToolFailure as error:
+        # Git could not read the parent revision. Judged as a parent without a registry,
+        # or without the file, a dropped rule and a changed test would pass unseen.
+        gate.status = runner.TOOL_ERROR
+        gate.problems.append(str(error))
+        return
     found = run.assessment
     gate.data = {
         "counts": found.counts,
@@ -368,7 +383,15 @@ def gate_requirements(run: Run, gate: runner.Gate) -> None:
         f"{found.counts['active']} active, {found.counts['tests']} test(s), "
         f"{found.counts['new_tests']} new, {found.counts['exemptions']} exemption(s)"
     )
-    gate.status = runner.FAIL if found.problems else runner.PASS
+    if found.problems:
+        gate.status = runner.FAIL
+    elif found.unchecked:
+        # Git could not list the changes, so what the classification promises was not
+        # checked: no fault of the candidate's, and no pass either.
+        gate.status = runner.UNSUPPORTED
+        gate.problems = list(found.unchecked)
+    else:
+        gate.status = runner.PASS
 
 
 def gate_protected(run: Run, gate: runner.Gate) -> None:
@@ -452,6 +475,8 @@ def gate_red_green(run: Run, gate: runner.Gate) -> None:
     overlay = red_green.overlay_globs(run.profile, run.config, run.registry)
     outcomes = run.outcomes() or {}
     rows: list[dict] = []
+    # The problems that say only that a run on the parent judged nothing.
+    broke = 0
     work: Path | None = None
     try:
         for link in links:
@@ -505,6 +530,7 @@ def gate_red_green(run: Run, gate: runner.Gate) -> None:
                 }
             )
             if not record["red"]["qualifies"]:
+                broke += _parent_run_broke(record["red"])
                 gate.problems.append(
                     f"{link.requirement} {link.test}: no red: {record['red']['reason']}"
                 )
@@ -530,7 +556,19 @@ def gate_red_green(run: Run, gate: runner.Gate) -> None:
     }
     gate.detail = f"{len(rows)} new test(s), {before} with a red captured before the implementation"
     gate.scope = f"against {run.parent[:12]}"
-    gate.status = runner.FAIL if gate.problems else runner.PASS
+    if not gate.problems:
+        gate.status = runner.PASS
+    else:
+        # A tool that broke on the parent is no finding about a test: only when every
+        # problem is of that kind. One test that was judged and has no red fails the gate.
+        gate.status = runner.TOOL_ERROR if broke == len(gate.problems) else runner.FAIL
+
+
+def _parent_run_broke(red: dict) -> bool:
+    """True when the run of a test on the parent revision judged nothing because the tool
+    broke: it was killed at its limit, or the runner left no report. A test that passed
+    there, and a script that did not load, were judged: the candidate puts those right."""
+    return red["outcome"] == "timeout" or red["reason"].startswith(runner.NO_REPORT)
 
 
 def gate_properties(run: Run, gate: runner.Gate) -> None:
@@ -718,9 +756,14 @@ def gate_crap(run: Run, gate: runner.Gate) -> None:
 
 def gate_identity(run: Run, gate: runner.Gate) -> None:
     after = runner.source_manifest(run.root)
-    moved = sorted(
+    changed = {
         name for name in set(run.manifest) | set(after) if run.manifest.get(name) != after.get(name)
-    )
+    }
+    # The profile was read before the first listing. One edited in between is in both
+    # listings with its new bytes, and the digest would name a profile no gate was held to.
+    if run.manifest.get(runner.PROFILE_PATH, run.profile.sha256) != run.profile.sha256:
+        changed.add(runner.PROFILE_PATH)
+    moved = sorted(changed)
     gate.data = {"changed_during_run": moved}
     gate.detail = f"{len(run.manifest)} input file(s), SHA-256 {runner.digest(run.manifest)[:16]}"
     if moved:
@@ -949,8 +992,10 @@ def cmd_report(args: argparse.Namespace) -> int:
         print(json.dumps(document | {"current": not stale, "stale_because": stale}, indent=2))
     if stale:
         # Its old verdict is not printed: the last line of a report is what holds now.
-        print(f"Report: {path}")
-        print(f"verify: STALE: the last report proves nothing now: {'; '.join(stale)}")
+        # With --json stdout is the one document, which says so itself (`current`).
+        said = sys.stderr if args.json else sys.stdout
+        print(f"Report: {path}", file=said)
+        print(f"verify: STALE: the last report proves nothing now: {'; '.join(stale)}", file=said)
         return runner.EXIT_FAILED
     if not args.json:
         print_report(document, path)
@@ -1122,11 +1167,15 @@ def cmd_red(args: argparse.Namespace) -> int:
         print(f"  {line}")
     print(f"Record: {where}")
     if red["qualifies"]:
-        when = "before" if record["chronology"] == red_green.BEFORE else "after"
-        print(
-            "red: QUALIFIES: it fails on the parent by a failed assertion "
-            f"(captured {when} the implementation)"
+        when = {
+            red_green.BEFORE: "captured before the implementation",
+            red_green.AFTER: "captured after the implementation",
+        }.get(
+            record["chronology"],
+            "whether before or after the implementation is not known: git could not list "
+            "the changes",
         )
+        print(f"red: QUALIFIES: it fails on the parent by a failed assertion ({when})")
         return runner.EXIT_OK
     print(f"red: NO RED: {red['reason']}")
     return runner.EXIT_FAILED

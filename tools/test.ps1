@@ -13,7 +13,9 @@
 # artifacts/gdunit-reports (gitignored, hidden from Godot by artifacts/.gdignore).
 # -ReportDirectory <folder under artifacts/> puts them elsewhere and empties that
 # folder first, so what a program reads there afterwards is this run's results.xml
-# and no older one (tools/check.ps1 -Report asks for artifacts/check/gdunit).
+# and no older one (tools/check.ps1 -Report asks for artifacts/check/gdunit). A
+# path that leaves artifacts/ through a link, or names a file, is refused: nothing
+# is deleted.
 #
 # Every test case runs, as with tools/test_shards.py: one failure does not hide
 # the next. -FailFast gives gdUnit4's own default back (it stops at the first).
@@ -126,12 +128,25 @@ if ($ReportDirectory) {
     # Only below artifacts/: the folder is emptied, and nothing else of the project
     # may be. A report an earlier run left there must not be read as this run's.
     $reports = ConvertTo-KitProjectFolder $ReportDirectory
+    $ownReports = Join-Path $projectRoot $reports
+    $reportProblem = ""
     if (-not $reports.StartsWith("artifacts/", (Get-KitPathComparison))) {
-        Write-Host "Tests: -ReportDirectory must be a folder under artifacts/, not '$ReportDirectory'." `
-            -ForegroundColor Red
+        $reportProblem = "must be a folder under artifacts/, not '$ReportDirectory'"
+    } else {
+        # Where the path leads, not how it is spelled: a link below artifacts/ may
+        # point anywhere, another checkout included, and what is there is deleted.
+        $realArtifacts = (Resolve-KitLinkedPath $artifacts).TrimEnd('\', '/') +
+            [System.IO.Path]::DirectorySeparatorChar
+        if (-not (Resolve-KitLinkedPath $ownReports).StartsWith($realArtifacts, (Get-KitPathComparison))) {
+            $reportProblem = "must stay under artifacts/, and '$ReportDirectory' leaves it through a link"
+        } elseif (Test-Path -LiteralPath $ownReports -PathType Leaf) {
+            $reportProblem = "must be a folder, and '$ReportDirectory' is a file"
+        }
+    }
+    if ($reportProblem) {
+        Write-Host "Tests: -ReportDirectory $reportProblem." -ForegroundColor Red
         exit 1
     }
-    $ownReports = Join-Path $projectRoot $reports
     if (Test-Path -LiteralPath $ownReports) { Remove-Item -LiteralPath $ownReports -Recurse -Force }
 }
 

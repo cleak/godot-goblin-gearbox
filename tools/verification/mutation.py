@@ -9,7 +9,9 @@ A mutant is one explicit patch to one production script, written down in a file 
        "fault": "boundary", "critical": true, "requirements": ["P01-R02"],
        "tests": ["test/unit/test_board.gd"]}]}
 
-`find` must stand in the file exactly once, or `occurrence` says which one (from 1).
+`file` is the script's own project-relative path: no "..", no link, no other spelling.
+`find` must stand in the file exactly once, or `occurrence` says which one (from 1),
+counted from the left with no place overlapping the one before.
 `tests` names the suites to run; without it the suites the reference graph selects for
 the file run (tools/ci/select_suites.py), and every suite when it selects none.
 
@@ -21,14 +23,17 @@ machine's pool, like every test run), and puts the original bytes back.
 
 Every mutant ends as exactly one of:
 
-    killed_behaviorally   a test failed by a failed assertion
+    killed_behaviorally   a test failed by a failed assertion, in a run that ended whole
+                          and raised no script error
     survived              every test passed: an assertion is missing, or the mutant
                           changes nothing a player could observe
     invalid_compile       the patched script does not compile, or raised a script error
-                          while the tests ran: the patch is broken, not the tests good
+                          while the tests ran: the patch is broken, not the tests good,
+                          also when an assertion failed beside the error
     equivalent_approved   it survived, and the owner's authorization file says it is
                           equivalent, with a rationale
-    timeout               the run was killed at its time limit; not a kill
+    timeout               the run, or one suite of it, was killed at its time limit; not
+                          a kill, also when another suite failed an assertion
     tool_error            the run says nothing: no report, a suite that never reported,
                           a test that ended in an error with no failed assertion
     not_run               left out: over the profile's max_mutants, or the run stopped
@@ -41,6 +46,7 @@ any mutant is unresolved.
 
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 import tempfile
@@ -130,17 +136,69 @@ def load(root: Path, folder: str) -> list[Mutant]:
     return sorted(mutants, key=lambda mutant: mutant.id)
 
 
+def _plain(file: str) -> bool:
+    """True when `file` is spelled as one project-relative path, the way the profile's
+    globs and the test folder are compared with it: "scripts/../test/unit/test_x.gd" fits
+    "scripts/**/*.gd" and is a test all the same."""
+    parts = file.split("/")
+    return "\\" not in file and ":" not in file and not any(p in ("", ".", "..") for p in parts)
+
+
+def _on_disk(root: Path, file: str) -> str:
+    """The project-relative path of the file that `file` reaches: links followed, and each
+    part spelled as its folder lists it (a file system that ignores case opens
+    "Test/x.gd" as test/x.gd, and not every system says so when asked for the real path).
+    "" when that file lies outside the project."""
+    try:
+        folder = root.resolve()
+        reached = (root / file).resolve().relative_to(folder)
+        spelled: list[str] = []
+        for part in reached.parts:
+            listed = os.listdir(folder)
+            kept = [name for name in listed if name.lower() == part.lower()]
+            spelled.append(part if part in listed or not kept else kept[0])
+            folder = folder / part
+    except (OSError, ValueError):
+        return ""
+    return "/".join(spelled)
+
+
+def places(text: str, find: str) -> list[int]:
+    """Where `find` stands in `text`, from the left, each place after the end of the one
+    before: what `str.count` counts. `refusal` counts this list and `patched` picks from
+    it, so the occurrence one accepts is the one the other replaces."""
+    found: list[int] = []
+    position = text.find(find)
+    while position != -1:
+        found.append(position)
+        position = text.find(find, position + max(1, len(find)))
+    return found
+
+
 def refusal(mutant: Mutant, root: Path, eligible: Iterable[str], test_root: str) -> str:
     """Why this mutant may not be applied; "" when it may. A mutant changes a production
     script the profile lets it change, at exactly one place, and changes something."""
+    if not _plain(mutant.file):
+        return (
+            f"{mutant.file} is no plain path inside the project: no '..', '.', empty part, "
+            "'\\' or ':'"
+        )
     if mutant.file.startswith(f"{test_root}/") or not runner.matches(mutant.file, eligible):
         return f"{mutant.file} is outside what the profile lets a mutant change"
     path = root / mutant.file
     if not path.is_file():
         return f"{mutant.file} does not exist"
+    reached = _on_disk(root, mutant.file)
+    if reached != mutant.file:
+        # A link, or another spelling of a name the file system takes for the same: what
+        # the profile's globs were asked about is not the file that would be patched.
+        where = reached or "a file outside the project"
+        return f"{mutant.file} reaches {where}: a mutant names the script itself"
     if mutant.find == mutant.replace:
         return "'find' and 'replace' are the same text"
-    count = path.read_text("utf-8", errors="replace").replace("\r\n", "\n").count(mutant.find)
+    count = len(
+        places(path.read_text("utf-8", errors="replace").replace("\r\n", "\n"), mutant.find)
+    )
     if count == 0:
         return f"'find' does not stand in {mutant.file}"
     if mutant.occurrence == 0 and count > 1:
@@ -151,10 +209,13 @@ def refusal(mutant: Mutant, root: Path, eligible: Iterable[str], test_root: str)
 
 
 def patched(text: str, mutant: Mutant) -> str:
-    """`text` with the mutant's one replacement made."""
-    position = -1
-    for _ in range(max(1, mutant.occurrence)):
-        position = text.index(mutant.find, position + 1)
+    """`text` with the mutant's one replacement made, at the place `refusal` counted.
+    Raises ValueError when `find` does not stand there that often."""
+    found = places(text, mutant.find)
+    wanted = max(1, mutant.occurrence)
+    if wanted > len(found):
+        raise ValueError(f"'find' stands {len(found)} time(s): no occurrence {wanted}")
+    position = found[wanted - 1]
     return text[:position] + mutant.replace + text[position + len(mutant.find) :]
 
 
@@ -188,15 +249,22 @@ def judge(run: runner.SuiteRun, approved: bool) -> tuple[str, str, list[str]]:
         }
     )
     script_error = runner.script_errors(report)
-    if script_error and not kills:
+    if script_error:
+        # Before a kill is counted: a script that raised an error stops where it stood, and
+        # the assertion that failed after it failed for the broken patch, not for the rule.
         detail = f"the patched script raised an error while the tests ran ({script_error[0]})"
         return INVALID, detail, []
-    if kills:
-        return KILLED, f"{len(kills)} test(s) failed by a failed assertion", kills
     if report["exit_code"] == test_shards.EXIT_TIMEOUT:
         # The runner killed a suite at its own limit and lived to report it: a mutant that
         # loops for ever, most often. A timeout all the same, not a tool that said nothing.
-        return TIMEOUT, "the test runner killed a suite at its time limit", []
+        # Before a kill is counted as well: a run cut short is unresolved, whatever the
+        # suites that ended had to say.
+        detail = "the test runner killed a suite at its time limit"
+        if kills:
+            detail += f"; {len(kills)} test(s) had failed by a failed assertion"
+        return TIMEOUT, detail, []
+    if kills:
+        return KILLED, f"{len(kills)} test(s) failed by a failed assertion", kills
     broken = runner.load_error(run)
     if broken or report["counts"]["failed"] or report["exit_code"] != 0:
         detail = (

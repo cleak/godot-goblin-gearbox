@@ -23,20 +23,25 @@ for it and nothing else went wrong. It does not qualify when
 Green is not recorded here: it is the same test passing in the candidate's own run, which
 tools/verify.py run reads from that run's inventory.
 
-A record is kept as artifacts/verify/evidence/<requirement>/<suite>__<function>.json. It
-is bound to the parent commit, to the source of the test function and to the support
-files: `current` refuses a record when any of the three moved. A quick run reuses a
-record that is current; a full run fails the test on the parent again, every time, so
-anybody can rebuild the red from the two commits alone.
+A record is kept as artifacts/verify/evidence/<requirement>/<suite>__<function>.json
+(requirements.evidence_name; the registry may not give two tests of one requirement the
+same name there). It is bound to the parent commit, to the test, to the source of its
+function, to what else its suite file holds besides test functions, and to the support
+files: `current` refuses a record when any of them moved. Another file of the test
+folder that the test uses is not bound unless the registry lists it under "support". A
+quick run reuses a record that is current; a full run fails the test on the parent
+again, every time, so anybody can rebuild the red from the two commits alone.
 
 When the red was captured is a second, separate measure. `chronology` is
 "before_implementation" when no script, scene or resource outside the test folder
 differed from the parent at capture time, else "after_implementation": such a record
-shows the test is sensitive to the behaviour, not that it was written first. A later
-capture of the same test against the same parent keeps the first one's answer and its
-time (`carry`): running the red again after the code exists does not unwrite that it was
-red before. The files are the developer's own, so this is a measure an operator checks
-against the commits, not a proof.
+shows the test is sensitive to the behaviour, not that it was written first. It is
+"unknown" when git could not list what differed: the red may still qualify, and nothing
+is said about when. A later capture of the same test against the same parent keeps the
+first red's answer and its time, the two together (`carry`): running the red again after
+the code exists does not unwrite that it was red before, and taking the code away for a
+second capture does not make a red from before. The files are the developer's own, so
+this is a measure an operator checks against the commits, not a proof.
 """
 
 from __future__ import annotations
@@ -59,6 +64,9 @@ RECORD_KIND = "red_green"
 EVIDENCE_FOLDER = "evidence"
 BEFORE = "before_implementation"
 AFTER = "after_implementation"
+# Git could not list what differed from the parent when the red was captured: no claim.
+UNKNOWN = "unknown"
+CHRONOLOGIES = (BEFORE, AFTER, UNKNOWN)
 
 
 @dataclass(frozen=True)
@@ -114,9 +122,7 @@ def record_path(runs: Path, requirement: str, test: str) -> Path:
             f"the requirement id {requirement!r} cannot name a folder of records: letters, "
             "digits, '_', '-' and '.' only"
         )
-    suite, function = requirements.split_test(test)
-    stem = suite.removesuffix(".gd").replace("/", "_")
-    return runs / EVIDENCE_FOLDER / requirement / f"{stem}__{function}.json"
+    return runs / EVIDENCE_FOLDER / requirement / f"{requirements.evidence_name(test)}.json"
 
 
 def kept_record(path: Path) -> dict | None:
@@ -152,28 +158,40 @@ def production_changes(changed: list[str], overlay: list[str]) -> list[str]:
 
 
 def binding(root: Path, manifest: Mapping[str, str], support: list[str], test: str) -> dict:
-    """What a record is bound to in the candidate: the source of the test function and
-    the support files (the registry's "support"). A record whose binding moved is stale.
-    Another test added beside it does not move it."""
+    """What a record is bound to in the candidate: the test it is of, the source of the
+    test function, what else its suite file holds besides test functions (a helper the
+    test calls, a hook, a constant: requirements.shared_source), and the support files
+    (the registry's "support"). A record whose binding moved is stale. Another test added
+    beside it does not move it, and neither does another file of the test folder: a
+    helper kept there is bound once the registry lists it under "support"."""
     suite, function = requirements.split_test(test)
     script = root / suite
     text = script.read_text("utf-8", errors="replace") if script.is_file() else ""
     laid = {name: manifest[name] for name in manifest if runner.matches(name, support)}
+    shared = requirements.shared_source(text)
     return {
+        # Two tests can share one record path (requirements.evidence_name): the record of
+        # one is never taken for the other's.
+        "test": requirements.normal(test),
         "test_function_sha256": requirements.function_sha256(text, function),
+        "suite_shared_sha256": runner.sha256_bytes(shared.encode("utf-8")),
         "support_sha256": runner.digest(laid),
     }
 
 
 def carry(record: dict, earlier: Mapping | None) -> dict:
-    """`record` with the chronology of `earlier`, a record of the same test against the
-    same parent (the caller checked `current`): what was red before the implementation
-    stays so when the red is run again after it."""
-    first = (earlier or {}).get("first_captured_at") or (earlier or {}).get("captured_at")
-    if earlier is None or not first:
+    """`record` with the chronology and the time of `earlier`, a record of the same test
+    against the same parent (the caller checked `current`), when `earlier` was a red. The
+    first red's answer and its time stay together: what was red before the implementation
+    stays so when the red is run again after it, and a red first captured after it is not
+    turned into one from before by taking the code away and capturing again. An earlier
+    run that was no red gives neither."""
+    if earlier is None or not earlier.get("red", {}).get("qualifies"):
         return record
-    if earlier.get("chronology") == BEFORE and earlier.get("red", {}).get("qualifies"):
-        record["chronology"] = BEFORE
+    first = earlier.get("first_captured_at") or earlier.get("captured_at")
+    if not first or earlier.get("chronology") not in CHRONOLOGIES:
+        return record
+    record["chronology"] = earlier["chronology"]
     record["first_captured_at"] = first
     return record
 
@@ -208,7 +226,8 @@ def capture(
     Raises runner.ToolFailure when the copy cannot be built."""
     suite, function = requirements.split_test(test)
     overlay = overlay_globs(profile, config, registry)
-    changed = runner.changed_since(root, parent) or []
+    # None: git could not say. Not an empty list, which says nothing changed.
+    changed = runner.changed_since(root, parent)
     made = work is None
     copy = Path(tempfile.mkdtemp(prefix="verify_red_")) if work is None else work
     try:
@@ -220,7 +239,8 @@ def capture(
         if made:
             shutil.rmtree(copy, ignore_errors=True)
     judged = judge(run, suite, function, expect)
-    implemented = production_changes(changed, overlay)
+    implemented = production_changes(changed or [], overlay)
+    chronology = UNKNOWN if changed is None else AFTER if implemented else BEFORE
     return {
         "schema_version": runner.SCHEMA_VERSION,
         "kind": RECORD_KIND,
@@ -241,7 +261,7 @@ def capture(
             "seconds": run.process.seconds,
         },
         "captured_at": runner.utc_now(),
-        "chronology": AFTER if implemented else BEFORE,
+        "chronology": chronology,
         "production_changed_at_capture": implemented,
         "candidate_commit": runner.head_commit(root),
         "source_tree_sha256": runner.digest(manifest),

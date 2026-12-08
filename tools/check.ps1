@@ -70,15 +70,21 @@
 # -Report <file> writes the same run as one JSON object, for tools/verify.py and
 # for a program of your own: the switches given, the Godot used, and per gate its
 # command, exit code, result, seconds, detail and log file. What is printed and
-# the exit code stay as they are. The file must lie inside the project, and only
-# a file an earlier -Report wrote is replaced. With it the tests leave what ran
-# beside the gate logs: artifacts/check/gdunit/ (gdUnit4's results.xml), or with
-# -Changed artifacts/check/tests.json (tools/test_shards.py --inventory). Fields:
-# docs/verification-tools.md.
+# the exit code stay as they are, with one exception: a report that cannot be
+# written once the gates have run (a full disk, a folder in its place) is one more
+# line and exit 2, whatever the gates said. The file must lie inside the project,
+# and only a file an earlier -Report wrote is replaced. With it the tests leave
+# what ran beside the gate logs: artifacts/check/gdunit/ (gdUnit4's results.xml),
+# or with -Changed artifacts/check/tests.json (tools/test_shards.py --inventory);
+# the report is none of these files, nor a gate's log. They are this checkout's
+# only copy: a -Report run starts by deleting them, so two of them in one checkout
+# must not overlap (one check at a time per checkout, one worktree per agent). A
+# run without -Report leaves them alone. Fields: docs/verification-tools.md.
 #
 # Exit codes: 0 = no gate failed, 1 = a gate failed, 2 = it could not run as
-# asked: a bad -Path or -Report, an unreadable kit.json, or a PowerShell older than 7. An
-# unknown switch is PowerShell's own error: exit 1, nothing runs.
+# asked: a bad -Path or -Report, an unreadable kit.json, or a PowerShell older than 7;
+# or, after the gates, the -Report file could not be written. An unknown switch is
+# PowerShell's own error: exit 1, nothing runs.
 #
 # No "#Requires -Version 7" on purpose: started from Windows PowerShell 5.1 this
 # script says to use pwsh in one line (the stock refusal is five and names no fix).
@@ -131,14 +137,33 @@ if ($Path) {
 
 $reportTool = "check.ps1"
 $reportFile = ""
+# Where the tests of a -Report run leave what ran (project-relative), beside the
+# gate logs: gdUnit4's reports from tools/test.ps1, or with -Changed the inventory
+# of tools/test_shards.py.
+$gdunitReports = "artifacts/check/gdunit"
+$shardReport = "artifacts/check/tests.json"
 if ($Report) {
     # This tool writes its own files and nobody else's: a report lies inside the
     # project and replaces only a report.
     $asked = if ([System.IO.Path]::IsPathRooted($Report)) { $Report } else { Join-Path $projectRoot $Report }
     $reportFile = [System.IO.Path]::GetFullPath($asked)
+    $inProject = Test-KitPathInProject $reportFile
+    # Nor is it one of the files this run writes itself: the report would replace
+    # the evidence it points to, or a gate's log.
+    $reportPlace = if ($inProject) { ConvertTo-KitRelativePath $reportFile } else { "" }
+    $logFolder = "artifacts/check/"
+    $comparison = Get-KitPathComparison
+    $ownFile = $reportPlace.Equals($shardReport, $comparison) -or
+        $reportPlace.Equals($gdunitReports, $comparison) -or
+        $reportPlace.StartsWith("$gdunitReports/", $comparison) -or
+        ($reportPlace.StartsWith($logFolder, $comparison) -and $reportPlace.EndsWith(".log", $comparison) -and
+            $reportPlace.LastIndexOf('/') -eq $logFolder.Length - 1)
     $reportProblem = ""
-    if (-not (Test-KitPathInProject $reportFile)) {
+    if (-not $inProject) {
         $reportProblem = "must name a file inside the project: $Report"
+    } elseif ($ownFile) {
+        $reportProblem = "must not name a file this run writes itself " +
+            "($shardReport, $gdunitReports/, $logFolder<gate>.log): $Report"
     } elseif (Test-Path -LiteralPath $reportFile -PathType Container) {
         $reportProblem = "must name a file, not a folder: $Report"
     } elseif (Test-Path -LiteralPath $reportFile -PathType Leaf) {
@@ -226,14 +251,18 @@ function Add-GateResult {
         [string]$Output = "",
         [double]$Seconds = -1,
         # For -Report: what was started and how it ended. A gate decided without
-        # starting anything has no command and no exit code.
+        # starting anything has no command and no exit code; one whose program
+        # could not be started has the command it tried and no exit code. Any
+        # number can be a real exit code (a crash on Windows is below 0), so
+        # "none" is the parameter left out, never a value of it.
         [string[]]$Command = @(),
-        [int]$ExitCode = -1,
+        [int]$ExitCode = 0,
         [switch]$TimedOut
     )
     $results.Add([PSCustomObject]@{
             Gate = $Name; Result = $Status; Seconds = $Seconds; Detail = $Detail
-            Command = $Command; ExitCode = $ExitCode; TimedOut = [bool]$TimedOut
+            Command = $Command; TimedOut = [bool]$TimedOut
+            ExitCode = if ($PSBoundParameters.ContainsKey("ExitCode")) { $ExitCode } else { $null }
             HasLog = [bool]$Output.Trim(); Ended = [DateTime]::UtcNow
         })
     $took = if ($Seconds -ge 0) { " ({0:0.0}s)" -f $Seconds } else { "" }
@@ -634,12 +663,14 @@ if (-not (Test-Path -LiteralPath (Join-Path $projectRoot "AGENTS.md") -PathType 
 }
 
 # The test tools carry their own timeouts. With -Report they leave what ran where the
-# report says (project-relative): never a file an earlier run wrote.
+# report says (project-relative): never a file an earlier run wrote, so a -Report run
+# starts without one. A run without -Report writes none and deletes none: the report of
+# an earlier run still names what is there.
 $testEvidence = $null
-$gdunitReports = "artifacts/check/gdunit"
-$shardReport = "artifacts/check/tests.json"
-foreach ($stale in @($gdunitReports, $shardReport)) {
-    Remove-Item -LiteralPath (Join-Path $projectRoot $stale) -Recurse -Force -ErrorAction SilentlyContinue
+if ($reportFile) {
+    foreach ($stale in @($gdunitReports, $shardReport)) {
+        Remove-Item -LiteralPath (Join-Path $projectRoot $stale) -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
 if ($SkipTests) {
     Add-GateResult -Name "tests" -Status "skipped" -Detail "-SkipTests"
@@ -709,7 +740,7 @@ if ($reportFile) {
             seconds   = if ($result.Seconds -ge 0) { $result.Seconds } else { $null }
             detail    = $result.Detail
             command   = @($result.Command)
-            exit_code = if ($result.ExitCode -ge 0 -or $result.Command.Count -gt 0) { $result.ExitCode } else { $null }
+            exit_code = $result.ExitCode
             timed_out = $result.TimedOut
             ended     = $result.Ended.ToString($stamp, $invariant)
             log       = $log

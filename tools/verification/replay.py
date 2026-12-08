@@ -24,7 +24,10 @@ a checkpoint at each recorded step) and compares what comes back:
 The events compared are those of the steps: from the first checkpoint to the last one,
 in the recording and in the replay alike. What the game emits once the schedule ended
 cannot stand in for an event that was missing during it. An event compares by its kind
-and by the digest of its whole data; "data" itself shows a long list cut.
+and by the digest of its whole data; "data" itself shows a long list cut. A trace holds
+every event of its steps unless it says `events_complete` false: an event the replay
+emitted in that span beyond the recorded ones is a difference too ("extra"). Of a trace
+that kept only part, the kept events are compared and no more.
 
 An input the recording sent after its last step has a tick past the trace's `ticks`. No
 recorded step saw it, so it is no part of the schedule, which would wait for a step the
@@ -231,15 +234,19 @@ def _same_event(old: dict, new: dict) -> bool:
     return old["data"] == new["data"]
 
 
-def compare_events(recorded: list[dict], replayed: list[dict]) -> dict | None:
+def compare_events(recorded: list[dict], replayed: list[dict], whole: bool = False) -> dict | None:
     """The first game event that is not the recorded one (kind and data, in order), or
-    None when the recorded events all came again."""
+    None when the recorded events all came again. `whole`: `recorded` is every event of
+    its span, so one the replay emitted beyond them is "extra", and no match either."""
     for index, old in enumerate(recorded):
         if index >= len(replayed):
             return {"index": index, "reason": "missing", "recorded": old, "replayed": None}
         new = replayed[index]
         if not _same_event(old, new):
             return {"index": index, "reason": "differs", "recorded": old, "replayed": new}
+    if whole and len(replayed) > len(recorded):
+        extra = replayed[len(recorded)]
+        return {"index": len(recorded), "reason": "extra", "recorded": None, "replayed": extra}
     return None
 
 
@@ -344,26 +351,41 @@ def _compare_events(project: Path, trace: dict, result: Result) -> None:
     end = (taken[-1].get("snapshot") or {}).get("event_cursor", cursor)
     last = max(trace["checkpoints"], key=lambda row: row["tick"])
     recorded = events_until(trace["events"], last["snapshot"]["event_cursor"])
-    if not recorded:
+    # A trace that says it kept only part of its events is compared as far as it goes.
+    # Any other holds every event of its steps: one more in the replay is a difference.
+    whole = trace.get("events_complete") is not False
+    if not recorded and not whole:
         return
-    # As many as the trace holds: the game reads back no more in one reply than a trace keeps.
-    asked = {"after": cursor, "limit": len(recorded)}
-    data = devtools.send_command(project, "events", asked).get("data") or {}
-    if data.get("gap"):
-        # What came back begins somewhere in the middle: compared with the recording's
-        # first events it would differ, or agree, by chance.
-        result.status = EVENTS_LOST
-        result.message = (
-            f"the game let go of {data.get('dropped', 'some')} event(s) of the replay "
-            "before they were read (it keeps the newest only): the snapshots agree, the "
-            "events could not be compared"
-        )
-        return
-    odd = compare_events(recorded, events_until(data.get("events", []), end))
+    # As many as the trace holds: the game reads back no more in one reply than a trace
+    # keeps. One more of a whole recording: the event that would be extra.
+    wanted = len(recorded) + (1 if whole else 0)
+    replayed: list[dict] = []
+    after = cursor
+    while len(replayed) < wanted:
+        asked = {"after": after, "limit": wanted - len(replayed)}
+        data = devtools.send_command(project, "events", asked).get("data") or {}
+        if data.get("gap"):
+            # What came back begins somewhere in the middle: compared with the recording's
+            # first events it would differ, or agree, by chance.
+            result.status = EVENTS_LOST
+            result.message = (
+                f"the game let go of {data.get('dropped', 'some')} event(s) of the replay "
+                "before they were read (it keeps the newest only): the snapshots agree, the "
+                "events could not be compared"
+            )
+            return
+        page = data.get("events", [])
+        replayed += page
+        # The game gives no more in one reply than it says ("more"): ask on until the
+        # span is read. Every round adds an event, so the loop ends.
+        if not page or page[-1]["sequence"] > end or not data.get("more"):
+            break
+        after = page[-1]["sequence"]
+    odd = compare_events(recorded, events_until(replayed, end), whole)
     if odd is not None:
         result.status = EVENTS_DIVERGED
         result.first_divergence = odd
-        what = odd["recorded"]["kind"]
+        what = (odd["recorded"] or odd["replayed"])["kind"]
         result.message = f"game event {odd['index']} ({what}) is {odd['reason']} in the replay"
 
 

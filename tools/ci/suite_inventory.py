@@ -12,9 +12,10 @@ A parameterized function is one function, whatever the number of its cases: its 
 is the worst of them. An outcome is "passed", "skipped", "failed" or "error"; a function
 of a selected suite with no result is "missing".
 
-tools/test_shards.py --inventory writes one, and tools/verify.py builds one from the report
-folder tools/test.ps1 leaves (tools/check.ps1 -Report): both through `build`. `problems`
-is the rule a final verdict holds an inventory to.
+tools/test_shards.py --inventory writes one, and its `inventory_of_reports` builds one for
+tools/verify.py from the report folder tools/test.ps1 leaves (tools/check.ps1 -Report): both
+through `build`. `problems` is the rule a final verdict holds an inventory to, and
+`shape_problem` says whether a file read back is one at all.
 """
 
 from __future__ import annotations
@@ -115,6 +116,52 @@ def build(
         },
         "suites": rows,
     }
+
+
+def _is_count(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+# What a row of "suites" holds: field -> the type of its value, and JSON's word for it.
+ROW_FIELDS = {
+    "path": (str, "a string"),
+    "selected": (bool, "true or false"),
+    "reason": (str, "a string"),
+    "reported": (bool, "true or false"),
+    "cases": (dict, "an object"),
+}
+
+
+def shape_problem(inventory: object) -> str:
+    """What keeps a document read from a file from being used as an inventory; "" when
+    `problems`, `case_outcomes` and a reader of the counts can take it as it is. `build`
+    writes this shape: a file can hold anything (another version, half a write)."""
+    if not isinstance(inventory, Mapping):
+        return "it is no JSON object"
+    counts = inventory.get("counts")
+    if not isinstance(counts, Mapping):
+        return '"counts" must be an object'
+    for name in ("discovered", "selected", "executed"):
+        held = counts.get(name)
+        if not isinstance(held, Mapping) or not all(
+            _is_count(held.get(key)) for key in ("suites", "cases")
+        ):
+            return f'"counts.{name}" must hold "suites" and "cases", each a count'
+    for name in (PASSED, FAILED, SKIPPED, MISSING):
+        if not _is_count(counts.get(name)):
+            return f'"counts.{name}" must be a count'
+    rows = inventory.get("suites")
+    if not isinstance(rows, list):
+        return '"suites" must be a list'
+    for index, row in enumerate(rows):
+        if not isinstance(row, Mapping):
+            return f'"suites[{index}]" must be an object'
+        for key, (kind, word) in ROW_FIELDS.items():
+            if not isinstance(row.get(key), kind):
+                return f'"suites[{index}].{key}" must be {word}'
+        if not all(isinstance(outcome, str) for outcome in row["cases"].values()):
+            return f'"suites[{index}].cases" must name an outcome for every function'
+    return ""
 
 
 def case_outcomes(inventory: Mapping) -> dict[str, str]:

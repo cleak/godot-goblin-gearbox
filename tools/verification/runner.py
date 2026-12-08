@@ -104,6 +104,9 @@ QUEUE_SECONDS = 1800
 # Seconds the first run in a fresh copy may take to import the project before its suites start.
 IMPORT_SECONDS = 600
 TESTS_PLACEHOLDER = "<tests>"
+# How `load_error` begins when the runner itself broke. The other reasons it gives are
+# about the scripts that ran; this one is about the tool, and nothing was judged.
+NO_REPORT = "the test runner wrote no report"
 
 
 class UsageError(Exception):
@@ -209,14 +212,30 @@ def changed_since(root: Path, parent: str) -> list[str] | None:
 
 
 def file_at(root: Path, revision: str, path: str) -> bytes | None:
-    """The bytes of the project-relative `path` in `revision`; None when it is not there."""
+    """The bytes of the project-relative `path` in `revision`; None when git says the
+    revision holds no such path. Raises ToolFailure when git cannot say: it does not
+    start, it cannot read the revision, or the path is there and its bytes are not.
+    "Not there" is an answer a gate acts on (a first registry, a new file): a read that
+    failed is never taken for it."""
     try:
         done = subprocess.run(
             ["git", "show", f"{revision}:./{path}"], cwd=root, capture_output=True, check=False
         )
-    except OSError:
+        if done.returncode == 0:
+            return done.stdout
+        # Why it failed, asked apart: the listing of a path the revision lacks is empty.
+        listed = subprocess.run(
+            ["git", "ls-tree", "-z", revision, "--", path],
+            cwd=root,
+            capture_output=True,
+            check=False,
+        )
+    except OSError as error:
+        raise ToolFailure(f"cannot start git: {error.strerror or error}") from error
+    if listed.returncode == 0 and not listed.stdout:
         return None
-    return done.stdout if done.returncode == 0 else None
+    said = (listed if listed.returncode else done).stderr.decode("utf-8", errors="replace")
+    raise ToolFailure(f"git cannot read {path} of the revision {revision[:12]}: {last_line(said)}")
 
 
 # ------------------------------------------------------------------------ identity
@@ -479,7 +498,7 @@ def load_error(run: SuiteRun) -> str:
         return ""
     if run.report is None:
         last = last_line(run.process.output)
-        return f"the test runner wrote no report (exit {run.process.code}): {last}"
+        return f"{NO_REPORT} (exit {run.process.code}): {last}"
     fatal = script_errors(run.report)
     if fatal:
         return f"a script did not load or raised a script error ({fatal[0]})"
@@ -560,7 +579,8 @@ def new_run_id(env: Mapping[str, str] | None = None) -> str:
     """$VERIFY_RUN_ID when an operator assigns one, else the UTC time and a random tail.
     Raises UsageError for an id that is no safe folder name."""
     named = (os.environ if env is None else env).get(RUN_ID_VARIABLE, "")
-    if named and not RUN_ID.match(named):
+    # fullmatch: `$` also matches before a last line end, and the id names a folder.
+    if named and not RUN_ID.fullmatch(named):
         raise UsageError(f"${RUN_ID_VARIABLE} must be letters, digits, '_', '-' and '.': {named!r}")
     return named or f"{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}-{uuid.uuid4().hex[:8]}"
 

@@ -24,12 +24,19 @@ A test is "<suite path>::<test function>". `assess` holds the registry to these 
   and the released text that replaces it. Dropping it, or dropping one of its tests, is
   deleting a check: that fails, unless the owner's authorization file retires the test;
 - the change is what it says it is. "behavior" and "bugfix" add at least one test to a
-  requirement. "refactor" and "format" leave every test function of the parent exactly
-  as it was. "docs" changes no script, scene or resource.
+  requirement, and where the parent revision had a registry, not only test functions
+  that revision already held as they are. "refactor" and "format" leave every test
+  function of the parent exactly as it was. "docs" changes no script, scene or resource.
+  When what changed is not known, the last three are not checked and
+  `Assessment.unchecked` says so: that is no pass.
 
 A test is new when the parent's registry does not link it to that requirement. New
 tests are what the red-green and mutation gates ask evidence for; `Assessment.new_links`
 lists them.
+
+A test may be written "res://test/unit/test_x.gd::test_name" or without the "res://":
+both are one test, and a requirement lists it once. The acceptance scenario of an
+exemption is played with the scenarios (`Assessment.scenarios`).
 """
 
 from __future__ import annotations
@@ -56,7 +63,9 @@ PRESERVING = ("refactor", "format")
 BEHAVIORAL = ("behavior", "bugfix")
 PRODUCTION_SUFFIXES = (".gd", ".tscn", ".scn", ".tres", ".res", ".gdshader", ".gdshaderinc")
 FUNCTION = r"^(?:static[ \t]+)?func[ \t]+{name}[ \t]*\("
-TOP_LEVEL = re.compile(r"^[^\s#]")
+# A line that starts a top-level statement. One that starts by closing a bracket goes on
+# with what stands above it: the `) -> void:` of a signature written over several lines.
+TOP_LEVEL = re.compile(r"^[^\s#)\]}]")
 
 
 @dataclass(frozen=True)
@@ -86,6 +95,9 @@ class Assessment:
     scenarios: list[str] = field(default_factory=list)
     spec_sha256: str = ""
     counts: dict[str, int] = field(default_factory=dict)
+    # Rules that could not be held to anything: what was needed to check them is not
+    # known. No problem of the registry, and no pass either: each line is in `notes` too.
+    unchecked: list[str] = field(default_factory=list)
 
 
 def split_test(test: str) -> tuple[str, str]:
@@ -96,6 +108,15 @@ def split_test(test: str) -> tuple[str, str]:
 
 def normal(test: str) -> str:
     return TEST_SEPARATOR.join(split_test(test))
+
+
+def evidence_name(test: str) -> str:
+    """The name the evidence of a test is filed under, below its requirement: the suite's
+    path with "_" for "/", then the function. Two tests can share one
+    ("test/unit/a/b_c.gd::test_x" and "test/unit/a_b/c.gd::test_x"): `assess` refuses a
+    requirement that lists both where a record is kept for each."""
+    suite, function = split_test(test)
+    return f"{suite.removesuffix('.gd').replace('/', '_')}__{function}"
 
 
 def load(path: Path) -> dict | None:
@@ -140,6 +161,23 @@ def function_sha256(text: str, name: str) -> str:
     """The SHA-256 of `function_source`; "" when the function is not there."""
     source = function_source(text, name)
     return "" if source is None else runner.sha256_bytes(source.encode("utf-8"))
+
+
+def shared_source(text: str) -> str:
+    """What a suite's GDScript text holds besides its test functions, for comparing two
+    versions of it: the base class, the constants, the hooks and the helpers that every
+    test of the file may use. Blank lines and comment lines are left out, line ends and
+    trailing spaces evened out: a test written beside the others, with the comment above
+    it, changes nothing here, and a helper that one of them calls does."""
+    kept: list[str] = []
+    in_test = False
+    for line in text.replace("\r\n", "\n").split("\n"):
+        if TOP_LEVEL.match(line):
+            in_test = suite_rules.TEST_FUNC.match(line) is not None
+        if in_test or not line.strip() or line.lstrip().startswith("#"):
+            continue
+        kept.append(line.rstrip())
+    return "\n".join(kept)
 
 
 def task_ids(text: str, pattern: str) -> list[str]:
@@ -196,8 +234,26 @@ def _test_problems(registry: dict, root: Path, found: Assessment) -> None:
                         f"{requirement}: the exemption's acceptance scenario {acceptance} "
                         "does not exist"
                     )
+                elif acceptance not in found.scenarios:
+                    # Played with the scenarios: named here alone, it would be counted as
+                    # the rule's acceptance and run by nobody.
+                    found.scenarios.append(acceptance)
+        seen: set[str] = set()
+        filed: dict[str, str] = {}
         for test in row["tests"]:
             link = Link(requirement, normal(test), row["evidence"])
+            if link.test in seen:
+                # Two spellings of one test ("res://" before it, "\" for "/") are one check.
+                found.problems.append(f"{requirement}: the test {link.test} is listed twice")
+                continue
+            seen.add(link.test)
+            first = filed.setdefault(evidence_name(link.test), link.test)
+            if first != link.test and row["evidence"] == "red_green":
+                found.problems.append(
+                    f"{requirement}: the red records of {first} and {link.test} would be one "
+                    f"file ({evidence_name(link.test)}.json), each written over the other: "
+                    "rename one of the two test functions"
+                )
             found.links.append(link)
             script = root / link.suite
             if not script.is_file():
@@ -264,6 +320,18 @@ def _regression_problems(
                 )
 
 
+def _held_by_parent(link: Link, root: Path, parent_file: Callable[[str], bytes | None]) -> bool:
+    """True when the parent revision holds the test function of `link` exactly as it is
+    now: linked to a requirement by this change, and written before it."""
+    before = parent_file(link.suite)
+    if before is None:
+        return False
+    script = root / link.suite
+    now = script.read_text("utf-8", errors="replace") if script.is_file() else ""
+    old = function_sha256(before.decode("utf-8", errors="replace"), link.function)
+    return old != "" and old == function_sha256(now, link.function)
+
+
 def _classification_problems(
     registry: dict,
     root: Path,
@@ -271,14 +339,38 @@ def _classification_problems(
     parent_file: Callable[[str], bytes | None],
     test_root: str,
     found: Assessment,
+    registered_before: bool,
 ) -> None:
+    """`registered_before`: the parent revision had a registry. Without one every test is
+    new to the registry, whenever it was written, and only the links can be counted."""
     kind = registry["change"]["classification"]
     if kind in BEHAVIORAL and not found.new_links:
         found.problems.append(
             f"the change is classified '{kind}' and adds no test to any requirement: map "
             "the changed behaviour to a requirement and a test, or classify it as what it is"
         )
+    elif (
+        kind in BEHAVIORAL
+        and registered_before
+        and all(_held_by_parent(link, root, parent_file) for link in found.new_links)
+    ):
+        # A link is new, and the test is not: it passed before the behaviour changed, so
+        # it says nothing about the change.
+        found.problems.append(
+            f"the change is classified '{kind}' and every test it adds to a requirement is "
+            f"in the parent revision exactly as it is now ({found.new_links[0].test}): a "
+            "changed behaviour needs a test written or changed for it"
+        )
     if changed is None:
+        if kind == "docs" or kind in PRESERVING:
+            # Not a pass and not the registry's fault: what the rule compares is unknown.
+            unknown = (
+                f"the change is classified '{kind}' and what differs from the parent revision "
+                "is not known (no parent revision, or git could not list it): the "
+                "classification was not checked"
+            )
+            found.unchecked.append(unknown)
+            found.notes.append(unknown)
         return
     if kind == "docs":
         scripts = [path for path in changed if path.lower().endswith(PRODUCTION_SUFFIXES)]
@@ -340,7 +432,8 @@ def assess(
 ) -> Assessment:
     """Hold `registry` to the rules at the top of this file. `parent` is the registry
     of the parent revision (None: it had none), `parent_file` reads a file of that
-    revision, `changed` lists what differs from it (None: git cannot say). `inventory`
+    revision, `changed` lists what differs from it (None: git cannot say, and a rule that
+    needs the list goes to `Assessment.unchecked`, not to its problems). `inventory`
     is what the run's tests did (tools/ci/suite_inventory.py; None: no test ran yet)
     and `every_test` whether the run had to run them all. `retired` are the tests the
     owner's authorization file lets a requirement drop."""
@@ -351,7 +444,9 @@ def assess(
     _regression_problems(registry, parent, retired or set(), found)
     before = _links(parent)
     found.new_links = [link for link in found.links if (link.requirement, link.test) not in before]
-    _classification_problems(registry, root, changed, parent_file, test_root, found)
+    _classification_problems(
+        registry, root, changed, parent_file, test_root, found, parent is not None
+    )
     if inventory is not None:
         _run_problems(inventory, every_test, found)
     rows: list[dict[str, Any]] = registry["requirements"]

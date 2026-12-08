@@ -10,6 +10,7 @@
     "test",
     "parent_commit",
     "test_function_sha256",
+    "suite_shared_sha256",
     "support_sha256",
     "expect",
     "red",
@@ -26,6 +27,7 @@
     "test": {"type": "string", "pattern": "^[^:]+\\.gd::test_[A-Za-z0-9_]+$"},
     "parent_commit": {"type": "string", "pattern": "^[0-9a-f]{40,64}$"},
     "test_function_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "suite_shared_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
     "support_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
     "expect": {"type": "string"},
     "red": {
@@ -56,7 +58,7 @@
     },
     "captured_at": {"type": "string", "minLength": 1},
     "first_captured_at": {"type": "string", "minLength": 1},
-    "chronology": {"enum": ["before_implementation", "after_implementation"]},
+    "chronology": {"enum": ["before_implementation", "after_implementation", "unknown"]},
     "production_changed_at_capture": {"type": "array", "items": {"type": "string"}},
     "candidate_commit": {"type": "string"},
     "source_tree_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}

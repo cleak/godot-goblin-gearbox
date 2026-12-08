@@ -1181,3 +1181,151 @@ def test_keep_leaves_the_logs_and_reports_and_says_where(
     assert shards.main([*RUN, "--keep"]) == 0
     assert work_folder.is_dir() and (project / "artifacts" / "gdunit-shards").is_dir()
     assert f"Kept: shard logs in {work_folder}" in capsys.readouterr().out
+
+
+def _suite_xml(folder: str, stem: str, failure: str = "") -> str:
+    """One <testsuite> of a gdUnit4 results.xml with one test_x, failed when `failure`."""
+    inside = f'<failure message="FAILED: res://{folder}/{stem}.gd:5">{failure}</failure>'
+    return (
+        f'<testsuite name="{stem}" package="res://{folder}" tests="1" '
+        f'failures="{int(bool(failure))}" errors="0" time="0.1">'
+        f'<testcase name="test_x" time="0.1">{inside if failure else ""}</testcase></testsuite>'
+    )
+
+
+def test_one_process_reports_two_suites_under_one_name_and_each_gets_a_result(
+    project: Path,
+) -> None:
+    """tools/test.ps1 runs every suite in one process: its report folder is read by the
+    rule a shard's is. Looked up by name, two suites with one inherited name were one
+    result, and the other suite "never reported"."""
+    _write(
+        project,
+        {
+            "test/support/contract.gd": "class_name Contract\nextends GdUnitTestSuite" + TEST,
+            "test/unit/test_first.gd": "extends Contract\n",
+            "test/unit/test_second.gd": "extends Contract\n",
+            "artifacts/reports/report_1/results.xml": "<testsuites>"
+            + _suite_xml("test/support", "contract")
+            + _suite_xml("test/unit", "contract")
+            + _suite_xml("test/unit", "contract", "Expecting 1")
+            + "</testsuites>",
+        },
+    )
+    inventory = shards.inventory_of_reports(shards.CONFIG, project / "artifacts" / "reports")
+    rows = {row["path"]: row for row in inventory["suites"]}
+    assert [row["reported"] for row in rows.values()] == [True, True, True]
+    assert inventory["counts"]["executed"] == {"suites": 3, "cases": 3}
+    # Which of the two failed the name cannot say: one did, and it is not lost.
+    assert (inventory["counts"]["passed"], inventory["counts"]["failed"]) == (2, 1)
+    assert rows["res://test/support/contract.gd"]["cases"] == {"test_x": "passed"}
+    assert shards.suite_inventory.problems(inventory, every_suite=True) == [
+        "res://test/unit/test_second.gd::test_x: failed"
+    ]
+
+
+def test_a_stopped_run_still_says_what_its_finished_shards_reported(
+    fake_run, project: Path, monkeypatch
+) -> None:
+    """Ctrl+C while the second shard runs: the first one's results.xml was deleted unread,
+    and --inventory said that no test function had run."""
+    clock, starts, groups, results, _state = fake_run
+    first, second = sorted(results)
+    for result in results.values():
+        result.outcomes = {"test_x": "passed"}
+
+    def stop(_seconds: float) -> None:
+        clock[0] += 10
+        if len(starts) == 2:
+            raise SystemExit(130)  # what stop_on_signals raises for Ctrl+C
+
+    monkeypatch.setattr(shards.time, "sleep", stop)
+    with pytest.raises(SystemExit):
+        shards.main([*RUN, "--inventory", "artifacts/run.json"])
+    assert [group.killed for group in groups] == [False, True]
+    held = json.loads((project / "artifacts" / "run.json").read_text(encoding="utf-8"))
+    assert held["exit_code"] == 130
+    assert {row["path"]: (row["reported"], row["cases"]) for row in held["suites"]} == {
+        first: (True, {"test_x": "passed"}),
+        second: (False, {"test_x": "missing"}),
+    }
+    assert held["counts"]["executed"] == {"suites": 1, "cases": 1}
+    # The shard that was cut short is told from one that ended, and from one that broke.
+    assert held["broken_shards"] == ["shard 1: the run was stopped before it ended"]
+    assert held["never_reported"] == [second]
+    assert not (project / "artifacts" / "gdunit-shards").exists()
+
+
+def test_a_run_that_could_not_start_leaves_no_inventory_old_or_new(
+    fake_run, project: Path, capsys
+) -> None:
+    """No file is how a reader tells a runner that could not run from a run that ran no
+    test (tools/verification/runner.py load_error): exit 2 writes none, and the file of
+    the run before is gone all the same."""
+    held = project / "artifacts" / "run.json"
+    _write(project, {"artifacts/run.json": json.dumps({"tool": shards.REPORT_TOOL})})
+    (project / "addons/gdUnit4/bin/GdUnitCmdTool.gd").unlink()
+    assert shards.main([*RUN, "--inventory", "artifacts/run.json"]) == 2
+    assert "gdUnit4 is not installed" in capsys.readouterr().err
+    assert not held.exists()
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [["--heavy-seconds", "inf"], ["--timeout", "Infinity"], ["--queue-timeout", "inf"]],
+)
+def test_a_number_that_is_not_finite_is_a_usage_error(fake_run, capsys, argv) -> None:
+    """ "inf" is "0 or more", and --inventory wrote it as `Infinity`, which is no JSON."""
+    _clock, starts, _groups, _results, _state = fake_run
+    with pytest.raises(SystemExit) as stopped:
+        shards.main(["--all", "--inventory", "artifacts/run.json", *argv])
+    assert stopped.value.code == 2 and starts == []
+    said = capsys.readouterr().err
+    assert f"argument {argv[0]}: must be a finite number, got {argv[1]}" in said
+
+
+def test_case_picks_from_one_named_suite_or_the_run_is_refused(
+    three_suites: Path, monkeypatch, capsys
+) -> None:
+    """Without a path the run is --changed: a change that selects no suite ended it with
+    "No suites to run." and 0, the function never looked for."""
+    _selecting(monkeypatch, {})
+    monkeypatch.setattr(shards, "run", lambda *_: pytest.fail("a run started"))
+    assert shards.main(["--case", "test_x"]) == 2
+    said = capsys.readouterr()
+    assert "--case needs exactly one suite path to pick from, got 0 path(s)" in said.err
+    assert "No suites to run." not in said.out
+    assert shards.main([FAST, FAR, "--case", "test_x"]) == 2
+    assert "got 2 path(s)" in capsys.readouterr().err
+    # One path, and a mode that leaves its suite out (it is on the slow list): the same.
+    assert shards.main([SLOW, "--dev", "--case", "test_x"]) == 2
+    said = capsys.readouterr()
+    assert "--case needs exactly one suite to pick from, got 0" in said.err
+    assert "No suites to run." not in said.out
+    # The function is looked for in that suite before anything starts.
+    assert shards.main([FAST, "--case", "test_gone"]) == 2
+    assert f"--case: {FAST} has no test function test_gone" in capsys.readouterr().err
+
+
+def test_the_inventory_is_none_of_the_runners_other_files(fake_run, project: Path, capsys) -> None:
+    """--write-timings and --inventory on one new file: the run wrote its timings there,
+    and the inventory replaced them on the way out."""
+    _clock, starts, _groups, _results, _state = fake_run
+    shared = project / "artifacts" / "out.json"
+    both = ["--write-timings", "artifacts/out.json", "--inventory", "artifacts/./out.json"]
+    assert shards.main([*RUN, *both]) == 2
+    said = capsys.readouterr().err.strip()
+    assert said.startswith("--inventory and --write-timings name the same file: ")
+    assert starts == [] and not shared.exists()
+    # The files it only reads, named or not: the next run would read an inventory there.
+    assert shards.main([*RUN, "--inventory", "tools/ci/test_timings.json"]) == 2
+    assert "--inventory and --timings name the same file" in capsys.readouterr().err
+    listed = ["--slow-list", "tools/slow.txt", "--inventory", "tools/slow.txt"]
+    assert shards.main([*RUN, *listed]) == 2
+    assert "--inventory and --slow-list name the same file" in capsys.readouterr().err
+    assert starts == []
+    # A file of its own is written as before.
+    apart = ["--write-timings", "artifacts/out.json", "--inventory", "a.json"]
+    assert shards.main([*RUN, *apart]) == 0
+    assert json.loads((project / "a.json").read_text(encoding="utf-8"))["exit_code"] == 0
+    assert "suites" in json.loads(shared.read_text(encoding="utf-8"))

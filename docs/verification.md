@@ -61,7 +61,9 @@ What the `requirements` gate holds it to:
 - A rule that was active in the parent revision is still there. It stays active, or it is
   `superseded` by an entry that names the active rule and the released text that replaced
   it. Removing the rule, or one of its tests, is deleting a check: that fails. Only the
-  owner's authorization file retires a test.
+  owner's authorization file retires a test. The gate checks that the entry names an active
+  rule and a file that exists. It does not read whether that text replaces the old rule: a
+  reviewer does.
 - The change is what it says it is (below).
 
 Earlier rules stay active until a released task supersedes them: their tests run in every
@@ -71,7 +73,7 @@ full run.
 
 | `classification` | Must | Must not |
 |---|---|---|
-| `behavior`, `bugfix` | Add at least one test to a requirement; show its evidence | |
+| `behavior`, `bugfix` | Add at least one test to a requirement; show its evidence | Add only tests the parent already held unchanged (checked once the parent has a registry) |
 | `refactor`, `format` | Leave every test function of the parent exactly as it was | Change an expected value. A change that needs one is a `behavior` change |
 | `docs` | | Change a script, a scene or a resource |
 
@@ -101,21 +103,29 @@ A test of a new function cannot load against the old code. Two honest ways out:
   answers what the old code can say. The record lists it. The implementation never goes
   into the adapter.
 - An exemption. For a slice no test of the parent can reach: `"evidence": "exemption"`
-  with a `reason` and an `acceptance` scenario somebody else reviews. Exemptions are
-  counted in every report. They are not red evidence.
+  with a `reason` and an `acceptance` scenario that the `runtime` gate plays and somebody
+  else reviews. Exemptions are counted in every report. They are not red evidence.
 
 Green is the same test passing in the candidate's own run: the gate reads it from that
 run's test results.
 
 When a red was captured is a second measure, kept apart. A record says
-`before_implementation` when no script, scene or resource outside the tests differed from
-the parent at that moment, else `after_implementation`. The second kind shows the test is
-sensitive to the rule. It does not show the test came first.
+`before_implementation` when no script, scene or resource differed from the parent at that
+moment, not counting what is laid over the parent anyway: the tests, the `support` files and
+the kit's own paths (`red_green.kit_paths` in the profile: `tools/` and the two addons). So
+it does not say that only tests had changed: an edited adapter or addon script leaves it
+standing, and the record lists what it did count (`production_changed_at_capture`). Else the
+record says `after_implementation`, which shows the test is sensitive to the rule. It does
+not show the test came first. When git could not list what differed the record says
+`unknown`, and claims neither.
 
-A record is bound to the parent commit, the test function and the support files. A quick
+A record is bound to the parent commit, the test function, what else its suite file holds
+besides test functions (a helper, a hook), and the support files. A helper in another file
+of the test folder is bound only when `support` lists it. A quick
 run reuses one that is current. A full run fails the test on the parent again, every time:
-the red is rebuilt from the two commits, whatever a file says. Running it again after the
-code exists keeps the first capture's `before_implementation` and its time. The records are
+the red is rebuilt from the two commits, whatever a file says. A later capture keeps the
+first red's answer and its time, together: running it again after the code exists keeps
+`before_implementation`, and taking the code away does not earn it. The records are
 the developer's own files, so an operator checks that claim against the commits.
 
 ## Tests that harden
@@ -208,7 +218,7 @@ the report lists each path with the SHA-256 it would take (`unauthorized`).
 | `tests` | The function named: `missing` did not run, `skipped` was skipped. Neither is a pass |
 | `requirements` | Each line names the id and the rule broken. A dropped test: put it back, or supersede the rule |
 | `protected` | The path. Revert it, or ask the owner for an authorization |
-| `red-green` | The reason in the line. A test that passes on the parent wants `sensitivity`; one that does not load wants an adapter |
+| `red-green` | The reason in the line. A test that passes on the parent wants `sensitivity`; one that does not load wants an adapter. `tool_error`: the run on the parent was killed at its limit or left no report, so no test was judged |
 | `properties` | The seed, the case and the shortest action list in the line: make it a unit test first |
 | `mutation` | `survived`: the assertion that is missing. `invalid_compile`: the patch. Unresolved: run it again with `mutate --id <id>` |
 | `runtime` | The scenario's message, then `game.log` and the DevTools log in the run folder |
@@ -235,9 +245,13 @@ that fails one time in five is a finding.
 That this tree, under this profile, on this machine, passed these gates. Not more.
 
 - The verdict is only as independent as where it ran. An agent that can edit the tools can
-  edit the verdict. For a result that has to convince somebody else, an operator runs the
-  same command on the candidate's commit from a copy of the tools the agent cannot write,
-  and compares the two reports: profile, tree digest, test inventory.
+  edit the verdict. `verify.py` judges the tree it lies in and takes no other root: a copy
+  of the tools alone would judge that copy, not the candidate. For a result that has to
+  convince somebody else, an operator checks the candidate's commit out where the agent
+  cannot write (a clone or a worktree: the parent revision has to be there), lays their
+  frozen copy of the kit over it (the tools, the addons, the profile), runs the same command
+  there, and compares the two reports: profile, tree digest, test inventory. A tree digest
+  that differs: the agent's tree was not that commit, or its kit is not the frozen one.
 - Tests, mutants and reviews written by one model share its blind spots. An oracle written
   apart from the game is stronger than a second role name.
 - A mutation score is about the mutants that were written. Coverage is not measured in this

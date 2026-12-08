@@ -37,9 +37,11 @@ SHA = "a" * 64
 
 
 def _git(root: Path, *args: str) -> None:
-    identity = ["-c", "user.name=Kit Test", "-c", "user.email=kit@example.invalid"]
+    # The commits are a fixture's: they need neither the developer's name nor a signing key.
+    settings = ["-c", "user.name=Kit Test", "-c", "user.email=kit@example.invalid"]
+    settings += ["-c", "commit.gpgsign=false"]
     done = subprocess.run(
-        ["git", *identity, *args], cwd=root, capture_output=True, text=True, check=False
+        ["git", *settings, *args], cwd=root, capture_output=True, text=True, check=False
     )
     assert done.returncode == 0, done.stdout + done.stderr
 
@@ -72,6 +74,24 @@ def repo(tmp_path: Path) -> Path:
     return root
 
 
+def test_a_fixture_commit_needs_no_signing_key(tmp_path: Path, monkeypatch) -> None:
+    """A developer who signs every commit, with a key this process cannot reach: the
+    fixture's commit failed, and with it every test that asks for `repo`."""
+    settings = tmp_path / "gitconfig"
+    settings.write_text(
+        "[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = no-such-signing-program\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(settings))
+    root = tmp_path / "game"
+    _write(root, {"kit.json": "{}\n"})
+    _git(root, "init", "--quiet", "--initial-branch=main")
+    _git(root, "add", "-A")
+    _git(root, "commit", "--quiet", "-m", "start")
+    assert len(runner.head_commit(root)) == 40
+
+
 # ------------------------------------------------------------------------- schema
 
 
@@ -100,16 +120,29 @@ def _walk(node: object, root: dict) -> None:
             _walk(item, root)
     if not isinstance(node, dict):
         return
-    if any(key in schema.KEYWORDS for key in node):
-        schema._check(
-            None, {key: value for key, value in node.items() if key != "$ref"}, root, "", []
-        )
+    # Every node, also one that holds no keyword the validator knows: that one, skipped,
+    # is the node that can only be wrong.
+    schema._check(None, {key: value for key, value in node.items() if key != "$ref"}, root, "", [])
     for key, value in node.items():
         if key in ("properties", "$defs"):
             for child in value.values():
                 _walk(child, root)
         elif key in ("items", "additionalProperties", "anyOf"):
             _walk(value, root)
+
+
+def test_the_walk_checks_a_schema_node_that_holds_no_keyword_it_knows() -> None:
+    """{"format": "date"} for an optional key: no value reaches it until a file has that
+    key, and a walk that looked only at nodes with a known keyword passed it by."""
+    root = {"type": "object", "properties": {"description": {"format": "date"}}}
+    with pytest.raises(schema.SchemaError, match="does not check: format"):
+        _walk(root, root)
+    listed = {"type": "array", "items": {"anyOf": [{"type": "string"}, {"contentEncoding": "x"}]}}
+    with pytest.raises(schema.SchemaError, match="does not check: contentEncoding"):
+        _walk(listed, listed)
+    # Words about a value, and no rule at all, are a schema this validator reads.
+    fine = {"type": "object", "properties": {"note": {"description": "words"}, "any": {}}}
+    _walk(fine, fine)
 
 
 def test_a_schema_keyword_nobody_checks_is_an_error_not_a_pass() -> None:
@@ -163,6 +196,58 @@ def test_schema_problems_name_the_place_and_the_rule() -> None:
     assert schema.problems({"schema_version": True}, "report")[0].startswith(
         "the document: missing"
     )
+
+
+def test_true_is_no_one_for_a_const_or_an_enum() -> None:
+    """Python holds True == 1: a profile whose schema_version was `true` fitted "const": 1."""
+    profile = json.loads((REPO / runner.PROFILE_PATH).read_text("utf-8"))
+    assert schema.problems(profile, "profile") == []
+    assert schema.problems(profile | {"schema_version": True}, "profile") == [
+        "schema_version: must be 1"
+    ]
+    # 1 is 1 however it is written.
+    assert schema.problems(profile | {"schema_version": 1.0}, "profile") == []
+    refused: list[str] = []
+    schema._check(True, {"enum": [0, 1]}, {}, "", refused)
+    schema._check(False, {"const": 0}, {}, "", refused)
+    schema._check(1, {"enum": [True, "one"]}, {}, "", refused)
+    schema._check([1, True], {"const": [1, 1]}, {}, "", refused)
+    assert refused == [
+        "the document: must be one of 0, 1; got true",
+        "the document: must be 0",
+        'the document: must be one of true, "one"; got 1',
+        "the document: must be [1, 1]",
+    ]
+    fits: list[str] = []
+    schema._check(1, {"enum": [0, 1]}, {}, "", fits)
+    schema._check(True, {"enum": [False, True]}, {}, "", fits)
+    schema._check({"a": [False, 2]}, {"const": {"a": [False, 2]}}, {}, "", fits)
+    assert fits == []
+
+
+def test_a_test_may_be_registered_with_res_before_its_path(repo: Path) -> None:
+    """`red --test` takes res://test/unit/test_x.gd::test_y; the registry refused it."""
+    plain = "test/unit/test_rules.gd::test_a"
+    spelled = _registry(properties=[dict(PROMISE, test=f"res://{plain}")])
+    spelled["requirements"][0]["tests"] = [f"res://{plain}"]
+    assert schema.problems(spelled, "requirements") == []
+    # One test under both spellings: the same link, the same row of the inventory.
+    passed = _inventory(repo, {"res://test/unit/test_rules.gd": {"test_a": "passed"}})
+    found = _assess(repo, spelled, parent=_registry(), inventory=passed)
+    assert [link.test for link in found.links] == [plain]
+    assert found.new_links == []
+    assert [line for line in found.problems if "adds no test" not in line] == []
+    assert _properties([_row()], spelled).status == runner.PASS
+    # Listed under both, it is one check listed twice.
+    spelled["requirements"][0]["tests"] = [f"res://{plain}", plain]
+    assert schema.problems(spelled, "requirements") == []
+    twice = _assess(repo, spelled)
+    assert twice.problems == [f"P01-R01: the test {plain} is listed twice"]
+    assert [link.test for link in twice.links] == [plain]
+    # No other scheme, and the prefix once.
+    for odd in (f"user://{plain}", f"res://res://{plain}", f"res:/{plain}"):
+        spelled["requirements"][0]["tests"] = [odd]
+        assert schema.problems(spelled, "requirements") != [], odd
 
 
 # ----------------------------------------------------------------------- identity
@@ -501,6 +586,106 @@ def test_an_exemption_is_counted_and_needs_its_acceptance_scenario(repo: Path) -
     )
 
 
+def test_the_acceptance_scenario_of_an_exemption_is_played_with_the_scenarios(repo: Path) -> None:
+    """Named by the exemption alone it was counted, and no gate was handed it to run."""
+    _write(repo, {"test/sequences/a.json": "{}", "test/sequences/b.json": "{}"})
+    exempt = _registry()
+    exempt["requirements"][0]["evidence"] = "exemption"
+    exempt["requirements"][0]["exemption"] = {
+        "reason": "an integration slice",
+        "acceptance": "test/sequences/a.json",
+    }
+    found = _assess(repo, exempt)
+    assert found.problems == []
+    assert found.scenarios == ["test/sequences/a.json"] and found.counts["scenarios"] == 1
+    # Listed under 'scenarios' as well, it is played once.
+    exempt["requirements"][0]["scenarios"] = ["test/sequences/b.json", "test/sequences/a.json"]
+    assert _assess(repo, exempt).scenarios == ["test/sequences/a.json", "test/sequences/b.json"]
+    # A file that is not there is a problem, and nothing to play.
+    exempt["requirements"][0]["exemption"]["acceptance"] = "test/sequences/gone.json"
+    missing = _assess(repo, exempt)
+    assert len(missing.problems) == 1 and "gone.json does not exist" in missing.problems[0]
+    assert "test/sequences/gone.json" not in missing.scenarios
+
+
+def test_a_behaviour_change_needs_a_test_the_parent_did_not_already_hold(repo: Path) -> None:
+    """A second requirement linked to a test of the parent is a new link and no new test:
+    it passed before the behaviour changed."""
+    _write(repo, {"spec/current.md": "- P01-R01: one is one\n- P01-R02: one stays one\n"})
+    parent = _registry()
+    linked = _registry()
+    linked["requirements"].append(
+        dict(parent["requirements"][0], id="P01-R02", evidence="sensitivity")
+    )
+    found = _assess(repo, linked, parent)
+    assert [link.requirement for link in found.new_links] == ["P01-R02"]
+    assert found.problems == [
+        "the change is classified 'behavior' and every test it adds to a requirement is in "
+        "the parent revision exactly as it is now (test/unit/test_rules.gd::test_a): a "
+        "changed behaviour needs a test written or changed for it"
+    ]
+    # The test changed with the behaviour, or was written for it.
+    _write(repo, {"test/unit/test_rules.gd": SUITE.replace("is_true", "is_false")})
+    assert _assess(repo, linked, parent).problems == []
+    _write(repo, {"test/unit/test_rules.gd": SUITE + "\n\nfunc test_b() -> void:\n\tpass\n"})
+    assert len(_assess(repo, linked, parent).problems) == 1
+    linked["requirements"][1]["tests"] = ["test/unit/test_rules.gd::test_b"]
+    assert _assess(repo, linked, parent).problems == []
+    # A change that says it changed no behaviour may map an old test to a rule.
+    linked["requirements"][1]["tests"] = ["test/unit/test_rules.gd::test_a"]
+    linked["change"] = {"classification": "refactor", "reason": "maps a rule to its test"}
+    assert _assess(repo, linked, parent).problems == []
+
+
+def test_a_classification_that_needs_the_changed_files_is_unchecked_without_them(
+    repo: Path,
+) -> None:
+    """Git could not list what changed: 'docs' and 'refactor' were let through unread."""
+    for kind in ("refactor", "format", "docs"):
+        registry = _registry()
+        registry["change"] = {"classification": kind, "reason": "says so"}
+        blind = _assess(repo, registry, _registry(), changed=None)
+        said = (
+            f"the change is classified '{kind}' and what differs from the parent revision is "
+            "not known (no parent revision, or git could not list it): the classification "
+            "was not checked"
+        )
+        assert said in blind.notes, kind
+        assert (blind.unchecked, blind.problems) == ([said], []), kind
+        # A list git gave is an answer, also an empty one.
+        seen = _assess(repo, registry, _registry(), changed=[])
+        assert (seen.unchecked, seen.problems, seen.notes) == ([], [], []), kind
+    # 'behavior' is held to the links alone.
+    assert _assess(repo, _registry(), changed=None).unchecked == []
+
+
+def test_two_tests_of_a_requirement_may_not_share_one_red_record(repo: Path) -> None:
+    """Their record paths are the same file: the second red was written over the first."""
+    one, other = "test/unit/a/b_c.gd::test_a", "test/unit/a_b/c.gd::test_a"
+    _write(repo, {"test/unit/a/b_c.gd": SUITE, "test/unit/a_b/c.gd": SUITE})
+    runs = repo / "artifacts" / "verify"
+    assert red_green.record_path(runs, "P01-R01", one) == red_green.record_path(
+        runs, "P01-R01", other
+    )
+    shared = _registry()
+    shared["requirements"][0]["tests"] = [one, other]
+    assert _assess(repo, shared).problems == [
+        f"P01-R01: the red records of {one} and {other} would be one file "
+        "(test_unit_a_b_c__test_a.json), each written over the other: rename one of the two "
+        "test functions"
+    ]
+    # Evidence that keeps no record has no file to share.
+    shared["requirements"][0]["evidence"] = "sensitivity"
+    assert _assess(repo, shared).problems == []
+    # And a record of one is never current for the other: the same function text, the
+    # same parent, another test.
+    manifest = runner.source_manifest(repo)
+    bound = red_green.binding(repo, manifest, [], one)
+    record = {"kind": "red_green", "parent_commit": "abc", **bound}
+    assert red_green.current(record, "abc", bound)
+    assert not red_green.current(record, "abc", red_green.binding(repo, manifest, [], other))
+
+
 def test_a_function_is_compared_without_what_only_follows_it() -> None:
     text = (
         "var x: int = 1\n\n\nfunc test_a() -> void:\n\tpass  \n\n\n"
@@ -688,6 +873,83 @@ def test_a_red_run_again_after_the_code_exists_keeps_that_it_was_red_before() ->
     assert red_green.carry(dict(again), None) == again
 
 
+def test_a_red_first_captured_after_the_code_is_not_made_one_from_before() -> None:
+    """The code is taken away and the red captured again: the first red keeps its answer
+    with its time, or the record says 'before' beside the time of a capture that was not."""
+    first = {"chronology": red_green.AFTER, "captured_at": "t1", "red": {"qualifies": True}}
+    again = {"chronology": red_green.BEFORE, "captured_at": "t2", "red": {"qualifies": True}}
+    carried = red_green.carry(dict(again), first)
+    assert (carried["chronology"], carried["first_captured_at"]) == (red_green.AFTER, "t1")
+    assert carried["captured_at"] == "t2"
+    third = red_green.carry(dict(again, captured_at="t3"), carried)
+    assert (third["chronology"], third["first_captured_at"]) == (red_green.AFTER, "t1")
+    # An earlier run that was no red gives neither its answer nor its time.
+    no_red = dict(first, red={"qualifies": False})
+    assert red_green.carry(dict(again), no_red) == again
+
+
+def test_a_helper_of_the_suite_is_part_of_what_a_red_record_is_bound_to(repo: Path) -> None:
+    """Only the helper changes, and the test may now pass on the parent: the test function
+    is the text it was, and a quick run took the old red for current."""
+    test = "test/unit/test_rules.gd::test_a"
+    helper = "\n\nfunc _expected() -> int:\n\treturn 2\n"
+    _write(repo, {"test/unit/test_rules.gd": SUITE + helper})
+    bound = red_green.binding(repo, runner.source_manifest(repo), [], test)
+    record = {"kind": "red_green", "parent_commit": "abc", **bound}
+    assert red_green.current(record, "abc", bound)
+    _write(repo, {"test/unit/test_rules.gd": SUITE + helper.replace("return 2", "return 1")})
+    moved = red_green.binding(repo, runner.source_manifest(repo), [], test)
+    assert moved["test_function_sha256"] == bound["test_function_sha256"]
+    assert not red_green.current(record, "abc", moved)
+    assert moved["suite_shared_sha256"] != bound["suite_shared_sha256"]
+    # Another test beside it, with its comment and its blank lines, is no helper.
+    beside = "\n\n## About b.\nfunc test_b() -> void:\n\tpass\n"
+    _write(repo, {"test/unit/test_rules.gd": SUITE + beside + helper + "\n# a note\n"})
+    assert red_green.binding(repo, runner.source_manifest(repo), [], test) == bound
+    assert requirements.shared_source((SUITE + beside + helper).replace("\n", "\r\n")) == (
+        "extends GdUnitTestSuite\nfunc _expected() -> int:\n\treturn 2"
+    )
+    # A record written before the suite was bound is no record: the red is captured again.
+    assert "suite_shared_sha256" in schema.load("red_green")["required"]
+
+
+def test_a_red_captured_when_git_cannot_list_the_changes_claims_no_chronology(
+    repo: Path, tmp_path: Path, monkeypatch
+) -> None:
+    """No answer from git is not the answer "nothing changed": the record said the red
+    was captured before the implementation."""
+    monkeypatch.setattr(runner, "run_suite", lambda *_args, **_more: _suite_run())
+
+    def capture() -> dict:
+        return red_green.capture(
+            root=repo,
+            config=kit_config.load(repo),
+            profile=runner.load_profile(REPO),
+            registry=_registry(),
+            manifest=runner.source_manifest(repo),
+            parent=runner.head_commit(repo),
+            requirement="P01-R01",
+            test="test/unit/test_rules.gd::test_a",
+            godot="godot",
+            work=tmp_path / "work",
+        )
+
+    assert capture()["chronology"] == red_green.BEFORE
+    _write(repo, {"scripts/core/rules.gd": "extends RefCounted\n"})
+    after = capture()
+    assert after["chronology"] == red_green.AFTER
+    assert after["production_changed_at_capture"] == ["scripts/core/rules.gd"]
+    monkeypatch.setattr(runner, "changed_since", lambda *_args: None)
+    record = capture()
+    assert record["red"]["qualifies"]
+    assert (record["chronology"], record["production_changed_at_capture"]) == ("unknown", [])
+    assert record["chronology"] == red_green.UNKNOWN
+    assert schema.problems(record, "red_green") == []
+    # A later capture of the same red does not turn "not known" into "before".
+    later = {"chronology": red_green.BEFORE, "captured_at": "t9", "red": {"qualifies": True}}
+    assert red_green.carry(later, record)["chronology"] == red_green.UNKNOWN
+
+
 def test_the_parent_copy_takes_tests_and_kit_from_the_candidate_and_nothing_else(
     repo: Path, tmp_path: Path
 ) -> None:
@@ -861,6 +1123,101 @@ def test_a_mutant_changes_one_place_of_one_production_script(repo: Path) -> None
     assert mutation.patched("a b", _mutant(find="a", replace="X")) == "X b"
 
 
+def test_a_mutant_names_the_script_itself_and_by_no_other_road(repo: Path) -> None:
+    """scripts/../test/unit/test_rules.gd fits scripts/**/*.gd and does not begin with
+    test/: the patch went into a test all the same."""
+    eligible = ["scripts/**/*.gd"]
+    edit = {"find": "is_true", "replace": "is_false"}
+    around = _mutant(file="scripts/../test/unit/test_rules.gd", **edit)
+    said = mutation.refusal(around, repo, eligible, "test")
+    assert said.startswith("scripts/../test/unit/test_rules.gd is no plain path inside the project")
+    anywhere = ["**/*.gd", "**"]
+    for spelled in (
+        "scripts/./core/rules.gd",
+        "scripts//core/rules.gd",
+        "scripts\\core\\rules.gd",
+        "./scripts/core/rules.gd",
+        "/scripts/core/rules.gd",
+        "scripts/core/../core/rules.gd",
+    ):
+        refused = mutation.refusal(_mutant(file=spelled), repo, anywhere, "test")
+        assert "is no plain path inside the project" in refused, spelled
+    assert mutation.refusal(_mutant(), repo, eligible, "test") == ""
+    # Another spelling of a name: where the file system takes it for the same file it is
+    # refused as that file, and elsewhere there is no such file. Never patched.
+    assert mutation.refusal(_mutant(file="Test/unit/test_rules.gd", **edit), repo, anywhere, "test")
+    assert mutation.refusal(_mutant(file="scripts/core/Rules.gd"), repo, eligible, "test")
+    # Every refusal is a broken mutant in the gate, not one left out in silence.
+    [result] = mutation.run(
+        root=repo,
+        config=kit_config.load(repo),
+        profile=runner.load_profile(REPO),
+        manifest=runner.source_manifest(repo),
+        mutants=[around],
+        godot="godot",
+    )
+    assert (result.outcome, result.detail) == (mutation.INVALID, said)
+    assert "is_true" in (repo / "test" / "unit" / "test_rules.gd").read_text("utf-8")
+
+
+def test_the_occurrence_that_is_counted_is_the_one_that_is_replaced(repo: Path) -> None:
+    """ "aa" stands twice in "aaaaa" for the count, and the search for the second one began
+    one character after the first: it replaced a place the count never saw."""
+    _write(repo, {"scripts/core/rules.gd": "aaaaa\n"})
+    second = _mutant(find="aa", replace="XX", occurrence=2)
+    assert mutation.refusal(second, repo, ["scripts/**/*.gd"], "test") == ""
+    assert mutation.patched("aaaaa\n", second) == "aaXXa\n"
+    assert mutation.places("aaaaa", "aa") == [0, 2]
+    third = _mutant(find="aa", replace="XX", occurrence=3)
+    assert "'occurrence' is 3 and 'find' stands 2 time(s)" in mutation.refusal(
+        third, repo, ["scripts/**/*.gd"], "test"
+    )
+    with pytest.raises(ValueError, match="no occurrence 3"):
+        mutation.patched("aaaaa\n", third)
+    with pytest.raises(ValueError, match="stands 0 time"):
+        mutation.patched("b\n", _mutant(find="aa", replace="XX"))
+
+
+def test_a_script_error_beside_a_failed_assertion_is_a_broken_patch_not_a_kill() -> None:
+    """A script that raises stops where it stood, and the assertion after it fails for
+    that: the mutant was counted as killed, and the gate took the broken patch."""
+    raised = _suite_run(broken_shards=["shard 0: 'SCRIPT ERROR' in output"])
+    outcome, detail, killers = mutation.judge(raised, approved=False)
+    assert (outcome, killers) == (mutation.INVALID, [])
+    assert detail == (
+        "the patched script raised an error while the tests ran (shard 0: 'SCRIPT ERROR' in output)"
+    )
+    assert mutation.gate_problems([mutation.Result(_mutant(critical=False), outcome, detail)])
+    # A failed assertion and nothing else is the kill it was.
+    clean = mutation.judge(_suite_run(), approved=False)
+    assert clean == (
+        mutation.KILLED,
+        "1 test(s) failed by a failed assertion",
+        ["test/unit/test_rules.gd::test_a"],
+    )
+
+
+def test_a_suite_killed_at_its_limit_leaves_the_mutant_unresolved_whatever_else_failed() -> None:
+    """One suite failed an assertion and another was killed at its time limit: the run
+    was cut short, and the mutant was counted as killed."""
+    cut = _suite_run(code=124, broken_shards=["shard 0: exit 100", "shard 1: exit 124"])
+    outcome, detail, killers = mutation.judge(cut, approved=False)
+    assert (outcome, killers) == (mutation.TIMEOUT, [])
+    assert detail == (
+        "the test runner killed a suite at its time limit; "
+        "1 test(s) had failed by a failed assertion"
+    )
+    result = mutation.Result(_mutant(), outcome, detail)
+    assert mutation.gate_problems([result]) and not mutation.definite_problems([result])
+    # With no failed assertion the words are the ones they were.
+    looped = _suite_run("error", kind="error", code=124, broken_shards=["shard 0: exit 124"])
+    assert mutation.judge(looped, approved=False) == (
+        mutation.TIMEOUT,
+        "the test runner killed a suite at its time limit",
+        [],
+    )
+
+
 def test_mutant_files_are_read_whole_and_ids_are_unique(repo: Path) -> None:
     row = {
         "id": "a",
@@ -958,6 +1315,19 @@ def test_a_promised_property_must_have_run_passed_and_stayed_in_bounds() -> None
     ]
     unreadable = _properties([_row()], broken_rows=["properties_1.jsonl:2: not JSON"])
     assert unreadable.status == runner.FAIL
+
+
+def test_a_property_that_broke_counts_the_cases_it_went_through() -> None:
+    """It broke at its first case of 200 and stopped there: the gate said 200 cases ran."""
+    broke = _row(outcome="failed", failing_case=0, failure="left the board", minimized=[1])
+    found = _properties([_row(), broke])
+    assert found.detail == "1 property(ies), 2 run(s), 201 case(s)"
+    assert _properties([_row()]).detail == "1 property(ies), 1 run(s), 200 case(s)"
+    assert properties.cases_run(_row(outcome="failed", failing_case=199)) == 200
+    # The bound is still the one the run was given: the profile's limits are held to it.
+    few = _properties([_row(cases=10, outcome="failed", failing_case=3, failure="x")])
+    assert few.detail == "1 property(ies), 1 run(s), 4 case(s)"
+    assert "walk: 10 cases is outside the profile's 50 to 2000" in few.problems
 
 
 def test_a_change_to_the_rules_promises_a_property_and_nothing_else_has_to() -> None:
@@ -1464,6 +1834,60 @@ def test_an_event_emitted_after_the_last_step_stands_in_for_none_that_was_missin
     assert again.status == replay.MATCH
 
 
+class _OneAtATime(_Replayed):
+    """A game that gives one event in a reply, and says when there are more."""
+
+    def send(self, _root: Path, action: str, args: dict | None = None, **_how: object) -> dict:
+        reply = super().send(_root, action, args, **_how)
+        if action == "events":
+            rows = [row for row in self.events if row["sequence"] > (args or {})["after"]]
+            reply["data"] = {"events": rows[:1], "gap": False, "dropped": 0, "more": len(rows) > 1}
+        return reply
+
+
+def test_an_event_the_whole_recording_did_not_have_is_no_match(tmp_path: Path, monkeypatch) -> None:
+    """The trace holds its one event, the replay emits it and then another: asked for one
+    event only, the replay matched."""
+    trace, checkpoints = _traced_events([_event(5, "lamp_lit")], events_complete=True)
+    both = [_event(41, "lamp_lit"), _event(42, "all_lit")]
+    found = _replay(tmp_path / "extra", monkeypatch, trace, _Replayed(checkpoints, both))
+    assert found.status == replay.EVENTS_DIVERGED
+    assert found.first_divergence == {
+        "index": 1,
+        "reason": "extra",
+        "recorded": None,
+        "replayed": both[1],
+    }
+    assert found.message == "game event 1 (all_lit) is extra in the replay"
+    assert Path(found.bundle).is_dir()
+    # A game that gives its events a few at a time is read to the end of the steps.
+    paged = _replay(tmp_path / "paged", monkeypatch, trace, _OneAtATime(checkpoints, both))
+    assert paged.status == replay.EVENTS_DIVERGED and paged.message == found.message
+    # What the game emits after the last step is no event of the replay, here either.
+    late = [_event(41, "lamp_lit"), _event(43, "all_lit")]
+    after = _replay(tmp_path / "late", monkeypatch, trace, _Replayed(checkpoints, late))
+    assert (after.status, after.bundle) == (replay.MATCH, "")
+    # A recording without any event is whole too.
+    quiet, steps = _traced_events([], events_complete=True)
+    noisy = _replay(tmp_path / "noisy", monkeypatch, quiet, _Replayed(steps, both[:1]))
+    assert noisy.status == replay.EVENTS_DIVERGED
+    assert noisy.message == "game event 0 (lamp_lit) is extra in the replay"
+    # A trace that says it kept only part of its events is compared as far as it goes.
+    part, steps = _traced_events([_event(5, "lamp_lit")], events_complete=False)
+    kept = _replay(tmp_path / "part", monkeypatch, part, _Replayed(steps, both))
+    assert kept.status == replay.MATCH
+    assert any("the others are not compared" in note for note in kept.notes)
+    recorded = [{"kind": "lamp_lit", "data": {"cell": 1}}]
+    extra = {"kind": "extra", "data": None}
+    assert replay.compare_events(recorded, [*recorded, extra], whole=True) == {
+        "index": 1,
+        "reason": "extra",
+        "recorded": None,
+        "replayed": extra,
+    }
+    assert replay.compare_events(recorded, recorded, whole=True) is None
+
+
 def test_a_replay_whose_first_events_are_gone_is_no_match(tmp_path: Path, monkeypatch) -> None:
     trace, checkpoints = _traced_events([_event(5, "tick"), _event(6, "tick")])
     kept = [_event(41, "tick"), _event(42, "tick")]
@@ -1777,3 +2201,25 @@ def test_usage_errors_exit_2_and_say_what_is_wrong(repo: Path, monkeypatch, caps
     with pytest.raises(SystemExit) as stopped:
         verify.main(["run"])
     assert stopped.value.code == 2
+
+
+def test_a_signature_written_over_several_lines_does_not_end_its_function() -> None:
+    """gdformat closes a long signature in column 0. The body below it is the function's:
+    a hash of the signature alone would call two different tests the same."""
+    text = (
+        "extends GdUnitTestSuite\n\n\n"
+        "func test_wide(\n\tvalue: int,\n\ttest_parameters := [[1], [2]]\n) -> void:\n"
+        "\tassert_int(value).is_greater(0)\n\n\n"
+        "const AFTER: Array[int] = [\n\t1,\n]\n\n\n"
+        "func test_next() -> void:\n\tpass\n"
+    )
+    source = requirements.function_source(text, "test_wide")
+    assert source is not None and source.endswith("\tassert_int(value).is_greater(0)")
+    weaker = text.replace("is_greater(0)", "is_greater(-9)")
+    assert requirements.function_sha256(weaker, "test_wide") != requirements.function_sha256(
+        text, "test_wide"
+    )
+    # What the suite shares besides its tests: the constant, whole, and no line of a test.
+    shared = requirements.shared_source(text)
+    assert shared == "extends GdUnitTestSuite\nconst AFTER: Array[int] = [\n\t1,\n]"
+    assert requirements.shared_source(weaker) == shared
