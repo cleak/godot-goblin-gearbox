@@ -377,6 +377,36 @@ def test_a_process_that_ends_while_it_is_looked_at_is_gone(monkeypatch) -> None:
     assert not alive(2**22 + 7)  # above the largest process id Linux gives out
 
 
+@windows_only("process handles: what tells a process from a later one with its id")
+def test_a_later_process_with_the_same_id_is_not_taken_for_the_one_that_ended(monkeypatch) -> None:
+    """Windows gives a process id out again once its process is gone. A process that was
+    seen running is asked through its own handle, so the newcomer is not "still running"."""
+    first = subprocess.Popen([sys.executable, "-c", IDLE])
+    later = subprocess.Popen([sys.executable, "-c", IDLE])
+    opened = _processes._KERNEL32.OpenProcess
+    try:
+        assert alive(first.pid) and alive(later.pid)
+        first.kill()
+        first.wait()
+        # The id is given out again: whoever asks for it by number gets the later process.
+        monkeypatch.setattr(
+            _processes._KERNEL32,
+            "OpenProcess",
+            lambda access, inherit, _pid: opened(access, inherit, later.pid),
+        )
+        assert not alive(first.pid), "the newcomer was taken for the process that ended"
+        # Asked afresh, the number names what runs under it now: that is the newcomer.
+        assert alive(first.pid)
+    finally:
+        monkeypatch.undo()
+        for process in (first, later):
+            process.kill()
+            process.wait()
+    assert wait_gone(first.pid) and wait_gone(later.pid)
+    assert not alive(2**31 - 1)  # no such process
+    assert first.pid not in _processes._watched and later.pid not in _processes._watched
+
+
 @posix_only("sessions, which put a process outside its parent's process group")
 def test_a_killed_group_takes_what_left_it_where_no_mark_is_read(
     tmp_path: Path, monkeypatch
