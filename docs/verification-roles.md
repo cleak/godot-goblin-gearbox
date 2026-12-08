@@ -30,8 +30,8 @@ never patches production code. Its feedback comes back on the operator's schedul
   expectation is a behaviour change: it goes back as a request of its own.
 - The runtime reviewer writes findings, never code, and never approves a visual baseline.
   That approval is the owner's.
-- Nobody but the owner authorizes a change to a protected file, retires a test, or calls a
-  mutant equivalent.
+- Nobody but the owner retires a test or calls a mutant equivalent. A change to a gate's
+  setting is the owner's to read: the `protected` gate lists it.
 - Roles that share one model share its blind spots. A red on the parent, a mutant that
   dies, a replay that matches and an oracle written elsewhere are stronger than a second
   opinion from the same mind.

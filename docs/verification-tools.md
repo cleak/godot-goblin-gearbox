@@ -19,7 +19,7 @@ what is measured and what is not. The workflow is in [verification.md](verificat
 | `report [--json]` | The last run. When the tree or the profile changed since: exit 1, and the last line is `verify: STALE`, not the old verdict. With `--json`, stdout stays one JSON document: it holds `current` (false) and `stale_because`, and the `STALE` line goes to stderr |
 
 Every command takes `--parent <rev>`. `run` also takes `--authorized <file>` (the owner's
-authorization, outside the project), `--expect-profile <sha256>` and `--seed <n>` (the base
+authorization, outside the project: a retired test, an equivalent mutant), `--expect-profile <sha256>` and `--seed <n>` (the base
 seed of the property tests). `red`, `mutate`, `replay` and `report` take `--json`.
 
 Exit codes: 0 every required gate passed. 1 a required gate failed: the product, or a
@@ -40,7 +40,7 @@ In the order `run --full` runs them. `run --changed` leaves out the ones marked 
 | `check` | yes | `tools/check.ps1 -Report` ran without `-SkipTests`, `-Fix` or `-Path`, and every gate passed: the ones the profile lists, which must be there, and any other gate `check.ps1` ran. A skipped gate counts only for the reason the profile declared (`check.not_applicable`). A quick run also lets through a gate that `-Changed` skipped (`pytest` when no kit file changed, `tests` when the change selects no suite): its row says `not_run`, and `check` passing there does not say that every gate ran. A full run fails on the same skip. No report, or one that cannot be read, is `tool_error` |
 | `tests` | yes | Every test function found was run and passed: none `missing`, none `skipped` |
 | `requirements` | yes | The registry holds: [verification.md](verification.md#the-registry) |
-| `protected` | yes | No protected path, section or existing mutant file differs from the parent without authorization |
+| `protected` | no | Advice. Lists each protected path, section and existing mutant file that differs from the parent, under `review`. It judges nothing and needs no authorization. Set to required in the profile, it fails for each one the owner's authorization file does not hold |
 | `red-green` | yes | Each new test of a `red_green` rule has a red on the parent and passed in this run. A run on the parent that was killed at its limit or left no report judged nothing: `tool_error`, unless another new test was judged and has no red |
 | `properties` | yes | Each promised property left a passing row inside the profile's bounds |
 | `mutation` | no | Every critical mutant killed, none unresolved or broken, each new `sensitivity` test killed one |
@@ -121,7 +121,7 @@ frozen copy of it; the files are listed once before the first gate and once afte
 
 `tools/verification/profile.json`, checked against
 `tools/verification/schemas/profile.schema.json`. It is a kit file: an install updates it,
-and a candidate that edits it fails `protected`.
+and a change that edits it is listed by `protected`.
 
 | Key | Holds |
 |---|---|

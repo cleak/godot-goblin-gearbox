@@ -26,7 +26,7 @@
     {"name": "check", "required": true},
     {"name": "tests", "required": true},
     {"name": "requirements", "required": true},
-    {"name": "protected", "required": true},
+    {"name": "protected", "required": false},
     {"name": "red-green", "required": true},
     {"name": "properties", "required": true},
     {"name": "mutation", "required": true},

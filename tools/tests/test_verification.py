@@ -2093,6 +2093,55 @@ def test_a_changed_threshold_or_gate_setting_fails_without_the_owners_leave(
     assert "kit.json" in [line.split(":")[0] for line in again.problems]
 
 
+def test_as_advice_the_protected_gate_lists_what_changed_and_judges_nothing(
+    repo: Path, tmp_path: Path, capsys
+) -> None:
+    """The shipped profile: a kit is there to be changed, by its owner and by whoever took
+    it. What a change touched of the files that decide a verdict is listed for the reader
+    of the change. Nothing fails, and no authorization file is asked for."""
+    shipped = {row["name"]: row["required"] for row in runner.load_profile(REPO).data["gates"]}
+    assert shipped["protected"] is False
+    # Nothing changed: nothing to list.
+    quiet = runner.Gate("protected", False)
+    verify.gate_protected(_run(repo, tmp_path), quiet)
+    assert (quiet.status, quiet.data.get("review")) == (runner.PASS, None)
+    _write(
+        repo,
+        {
+            "kit.json": '{"gdscript": {"strict": false}}\n',
+            "tools/check.ps1": "exit 0\n",
+            "scripts/core/rules.gd": "extends RefCounted\n",
+            "project.godot": "[application]\nname=9\n\n[debug]\nstrict=0\n",
+        },
+    )
+    gate = runner.Gate("protected", False)
+    verify.gate_protected(_run(repo, tmp_path), gate)
+    assert (gate.status, gate.problems) == (runner.PASS, [])
+    assert gate.detail == "3 protected file(s) changed: listed, not judged"
+    assert gate.data["review"][:2] == ["kit.json", "tools/check.ps1"]
+    assert "its [debug] section is protected" in gate.data["review"][2]
+    assert runner.verdict([gate]) == (runner.PASS, 0)
+    # The same change where a profile requires the gate: that is where it fails.
+    held = runner.Gate("protected", True)
+    verify.gate_protected(_run(repo, tmp_path), held)
+    assert held.status == runner.FAIL and "review" not in held.data
+    # What is printed is a list to read, under its own heading, and no problem.
+    document = {
+        "gates": [gate.row()],
+        "test_counts": {"executed": 0, "discovered": 0},
+        "run_id": "t1",
+        "profile_id": "B1-0",
+        "source_tree_sha256": "0" * 64,
+        "final": True,
+        "status": runner.PASS,
+    }
+    verify.print_report(document, None)
+    printed = capsys.readouterr().out
+    assert "----- protected: 3 changed, for review -----\n  kit.json\n  tools/check.ps1" in printed
+    assert "problem(s)" not in printed
+    assert "verify: PASSED" in printed
+
+
 def test_without_a_parent_the_comparing_gates_are_unsupported_never_passed(
     repo: Path, tmp_path: Path
 ) -> None:

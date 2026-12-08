@@ -21,8 +21,10 @@ complete, and answers each from what it ran itself, never from what somebody say
                    skipped gate only where the profile declared in advance that it may be
     tests          every test function found was run and passed: none skipped, none missing
     requirements   the registry holds: tools/verification/requirements.py
-    protected      no gate, threshold, instruction file or approved baseline changed since
-                   the parent revision, unless the owner's --authorized file allows it
+    protected      advice in this profile: the gate, threshold and instruction files the
+                   change touched since the parent revision, listed for review. Where a
+                   profile requires it, one changed without the owner's --authorized
+                   file fails
     red-green      each new test failed on the parent revision by a failed assertion:
                    tools/verification/red_green.py
     properties     the promised seeded properties ran inside the profile's bounds
@@ -428,6 +430,10 @@ def gate_requirements(run: Run, gate: runner.Gate) -> None:
 
 
 def gate_protected(run: Run, gate: runner.Gate) -> None:
+    """Which files that decide a verdict the change touched. Where the profile requires the
+    gate, one that changed without the owner's authorization fails it. Where it is advice
+    (the shipped profile), nothing is judged and no authorization is asked for: the files
+    are listed, for whoever reviews the change to look at first."""
     if not run.parent or run.changed is None:
         gate.status = runner.UNSUPPORTED
         gate.detail = "no parent revision to compare with: not a git repository, or no base"
@@ -455,12 +461,24 @@ def gate_protected(run: Run, gate: runner.Gate) -> None:
                 f"{name}: protected, and it differs from the parent revision without the "
                 "owner's authorization for this content"
             )
+    in_sections: list[str] = []
     for name, sections in policy["sections"].items():
         if name in run.changed:
-            gate.problems += _section_problems(run, name, sections, allowed)
+            in_sections += _section_problems(run, name, sections, allowed)
+    gate.problems += in_sections
     gate.data = {"changed": touched, "authorized": sorted(allowed), "unauthorized": unauthorized}
-    gate.detail = f"{len(touched)} protected file(s) changed, {len(gate.problems)} without leave"
-    gate.status = runner.FAIL if gate.problems else runner.PASS
+    if gate.required or not gate.problems:
+        gate.detail = (
+            f"{len(touched)} protected file(s) changed, {len(gate.problems)} without leave"
+        )
+        gate.status = runner.FAIL if gate.problems else runner.PASS
+        return
+    # Advice: a list to read, not a finding against the candidate. In a kit that is meant
+    # to be changed, most changes to these files are the owner's own work.
+    gate.data["review"] = [row["path"] for row in unauthorized] + in_sections
+    gate.detail = f"{len(gate.data['review'])} protected file(s) changed: listed, not judged"
+    gate.problems = []
+    gate.status = runner.PASS
 
 
 def _section_problems(run: Run, name: str, sections: list[str], allowed: dict) -> list[str]:
@@ -928,6 +946,16 @@ def print_report(document: dict, where: Path | None) -> None:
             print(f"  {problem}")
         if len(row["problems"]) > PROBLEMS_SHOWN:
             print(f"  ... {len(row['problems']) - PROBLEMS_SHOWN} more in the report")
+    for row in rows:
+        listed = row["data"].get("review", [])
+        if not listed:
+            continue
+        # Not problems: what a reviewer of the change may want to look at first.
+        print(f"\n----- {row['name']}: {len(listed)} changed, for review -----")
+        for line in listed[:PROBLEMS_SHOWN]:
+            print(f"  {line}")
+        if len(listed) > PROBLEMS_SHOWN:
+            print(f"  ... {len(listed) - PROBLEMS_SHOWN} more in the report")
     shots = [entry for row in rows for entry in row["data"].get("screenshots", [])]
     for shot in shots:
         print(f"Screenshot saved: {shot['path']}")

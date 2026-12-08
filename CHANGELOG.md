@@ -10,11 +10,12 @@ before; no new dependency. `docs/verification.md`, `docs/verification-tools.md`,
 - **verify.py.** `tools/verify.py run --full` runs the unweakened `check.ps1` once and, on
   top of it: every test function found was run and passed; the requirement registry
   (`spec/requirements.json`) holds, and no rule or test of the parent revision was dropped
-  without a supersession; no gate, threshold or instruction file changed without the owner's
-  authorization; each new test failed on the parent revision by a failed assertion (a parse
-  error is no red); the promised seeded properties ran inside their bounds; the controlled
-  mutants (`<tests>/mutations/`) were killed, in a copy of the candidate; the scenarios
-  passed in a rendered game with ordinary input, with a screenshot. The report
+  without a supersession; each new test failed on the parent revision by a failed assertion
+  (a parse error is no red); the promised seeded properties ran inside their bounds; the
+  controlled mutants (`<tests>/mutations/`) were killed, in a copy of the candidate; the
+  scenarios passed in a rendered game with ordinary input, with a screenshot. As advice, it
+  lists the gate settings, tools and instruction files the change touched: nothing fails on
+  that, and an owner can make it decide in the profile. The report
   (`artifacts/verify/<run id>/report.json`) names the candidate commit, the SHA-256 of
   every input file, the Godot binary and the profile. `report` refuses it once the tree
   moved. Also `doctor`, `plan`, `red`, `mutate`, `replay`, `run --changed`. Exit 0 passed,

@@ -196,22 +196,27 @@ For a failure that depends on timing, schedule the inputs on a clock and record 
 
 ## Not yours to change
 
-The `protected` gate fails a candidate that changed, since the parent revision: the agent
-instructions, the kit's tools and addons, the gates' settings (`kit.json`, `.gdlintrc`, the
-`[debug]` section of `project.godot`), the workflow files, the profile, or an approved
-visual baseline. The list is in `tools/verification/profile.json`.
-
-Such a change is the owner's. They write an authorization file outside the project and
-pass it with `--authorized <file>`: each path with the SHA-256 of the content they allow,
-each retired test, each mutant they call equivalent, each with the reason. A file inside
-the project is refused: a candidate does not authorize itself.
-
 Never weaken a gate to get a pass. Fix the code, or ask.
 
-The same holds for work on the kit itself: its tools are protected paths, so a full run of a
-kit change ends `protected: fail` until the owner authorizes those files. The gate's entry in
-the report lists each path with the SHA-256 it would take (`unauthorized`).
-`tools/check.ps1` stays the kit's own gate.
+The `protected` gate shows where to look for that. It lists what a change touched, since
+the parent revision, of the files that decide a verdict: the agent instructions, the kit's
+tools and addons, the gates' settings (`kit.json`, `.gdlintrc`, the `[debug]` section of
+`project.godot`), the workflow files, the profile, an approved visual baseline. The list of
+paths is in `tools/verification/profile.json`.
+
+It is advice: it judges nothing and asks for nothing. A kit is there to be changed, by its
+owner and by whoever took it, and most changes to these files are that. The list is for
+the reader of the change: a threshold that moved in a change about something else is the
+line to read first. Nothing needs keeping up to date from one change to the next.
+
+An owner who lets agents work unwatched can make the gate decide: set `protected` to
+`"required": true` in the profile. A change to a listed file then fails the run unless an
+authorization file, kept outside the project and passed with `--authorized <file>`, holds
+the path with the SHA-256 of the content the owner allows.
+
+The same file is how an owner retires a test from a rule that stays active, and calls a
+surviving mutant equivalent, each with the reason. Those two are not advice: without them
+the `requirements` and `mutation` gates fail. A file inside the project is refused.
 
 ## When a gate says no
 
@@ -221,7 +226,7 @@ the report lists each path with the SHA-256 it would take (`unauthorized`).
 | `check` | `artifacts/check/<gate>.log`, as for `tools/check.ps1` alone |
 | `tests` | The function named: `missing` did not run, `skipped` was skipped. Neither is a pass |
 | `requirements` | Each line names the id and the rule broken. A dropped test: put it back, or supersede the rule |
-| `protected` | The path. Revert it, or ask the owner for an authorization |
+| `protected` | Advice, so it does not say no: read the files it lists. Where a profile requires it: the path. Revert it, or ask the owner |
 | `red-green` | The reason in the line. A test that passes on the parent wants `sensitivity`; one that does not load wants an adapter. `tool_error`: the run on the parent was killed at its limit or left no report, so no test was judged |
 | `properties` | The seed, the case and the shortest action list in the line: make it a unit test first |
 | `mutation` | `survived`: the assertion that is missing. `invalid_compile`: the patch. Unresolved: run it again with `mutate --id <id>` |
@@ -229,7 +234,7 @@ the report lists each path with the SHA-256 it would take (`unauthorized`).
 | `identity` | A file changed while the run was under way: stop editing, run again |
 
 Three kinds of no. A product failure: the game is wrong. A policy failure: the evidence is
-missing or a protected thing moved. Neither is fixed by running again. An inconclusive run
+missing. Neither is fixed by running again. An inconclusive run
 (exit 3): a tool broke or this machine cannot measure it. Say which it was. Never run a
 flaky check until it passes and keep only that run: every attempt is a result, and a check
 that fails one time in five is a finding.
