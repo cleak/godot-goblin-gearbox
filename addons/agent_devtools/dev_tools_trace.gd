@@ -711,6 +711,10 @@ func _trace_of(recording: Dictionary, ticks: int, ending: Dictionary) -> Diction
 			changed = at_end.get("digest") != ending["digest"]
 			if at_end.has("digest"):
 				final = at_end
+		elif not between_steps():
+			# The clock counts a step that has not ended yet (trace_stop was asked from inside
+			# it): what is read now is half a step, and no checkpoint a replay could meet.
+			changed = true
 		checkpoints.append({"tick": ticks, "snapshot": final})
 	elif ticks != last:
 		# No room for the state the recording ended with: a replay would have nothing to

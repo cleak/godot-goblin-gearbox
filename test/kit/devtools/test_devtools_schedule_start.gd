@@ -119,6 +119,29 @@ func test_a_cancel_that_names_another_schedule_leaves_the_running_one_alone() ->
 
 
 ## Lets `count` process frames pass.
+## A client that names its schedule before the start can cancel it by that name even when
+## the reply to the start never arrived, and ends no schedule another client runs.
+func test_a_schedule_takes_the_id_its_client_chose() -> void:
+	await get_tree().process_frame
+	var mine: String = "0123456789abcdef"
+	var started: Dictionary = await _dev_tools.execute(
+		"input_schedule", {"schedule_id": mine, "events": [_event(1, true), _event(100000, false)]}
+	)
+	assert_bool(started["success"]).is_true()
+	assert_str(str(started["data"]["schedule_id"])).is_equal(mine)
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	assert_bool(Input.is_action_pressed(ACTION)).is_true()
+	# An id names one schedule, and is hex digits: nothing else is taken.
+	for refused: String in [mine, "not-hex!", "abc"]:
+		var again: Dictionary = await _dev_tools.execute("input_schedule", {"schedule_id": refused})
+		assert_bool(again["success"]).is_false()
+	var ended: Dictionary = await _dev_tools.execute("input_schedule_cancel", {"schedule_id": mine})
+	assert_bool(ended["success"]).is_true()
+	assert_str(str((await _status(mine))["status"])).is_equal("cancelled")
+	assert_bool(Input.is_action_pressed(ACTION)).is_false()
+
+
 func _frames(count: int) -> void:
 	for _frame: int in range(count):
 		await get_tree().process_frame

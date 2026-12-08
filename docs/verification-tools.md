@@ -270,7 +270,9 @@ and `end` with every clock, `completed_ticks`, `blocked` and `blocked_reason`, e
 - A clock that moves several steps at once makes a checkpoint or an event late: the schedule
   fails and says which, never a snapshot of the wrong step under the right name, nor an
   input sent after its step.
-- Any end but `passed` releases every held action. So does `input cancel`. A client that
+- Any end but `passed` releases every held action. So does `input cancel`.
+- The client names each schedule before it starts (`schedule_id`, hex digits). A cancel it
+  sends after a lost reply names that schedule, and ends no other. A client that
   gives up on its own schedule cancels it by name (`input_schedule_cancel` with
   `schedule_id`): when that one is over and another runs, nothing is cancelled or released.
 - One schedule at a time, and it holds its place while its fixture runs. A schedule
@@ -304,7 +306,7 @@ trace keeps), `truncated`, `changed_after_last_step`, `mid_step_inputs`, `addon_
   nothing held. `input clear` first.
 - An input sent after the last recorded step has a `tick` past `ticks`: no step of the trace
   saw it. A replay sends it once its schedule passed, and waits for no step the recording did
-  not have. One the game refuses (its action is gone) makes the replay `failed`, exit 1.
+  not have. One the game refuses (its action is gone) makes a replay that matched until then `failed`, exit 1; after another verdict it is a note in the bundle, and that verdict stays.
 - A recording reads the state at the end of every step, whatever `every` says, and keeps the
   newest reading: the last checkpoint is the state the last step ended with, read then.
 - `changed_after_last_step` is true when the state at `trace-stop` is not the one the last

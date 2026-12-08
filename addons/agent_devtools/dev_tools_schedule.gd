@@ -145,12 +145,13 @@ func _cmd_schedule(args: Dictionary) -> Dictionary:
 	var problem: String = _busy()
 	if problem.is_empty():
 		problem = _parse(args, run)
+	if problem.is_empty():
+		problem = _take_id(args, run)
 	if problem.is_empty() and not _trace.attach():
 		problem = Trace.OUTSIDE_TREE
 	if problem.is_empty():
 		# The place is held from here on: the fixture may take frames, and a schedule that
 		# began meanwhile would have the rest of this one's fixture run under it.
-		run.id = "%08x" % (randi() & 0xFFFFFFFF)
 		_starting = run
 		# Cancelled while a command ran: the place is free, and the rest of the fixture
 		# would run under the schedule that took it.
@@ -191,6 +192,22 @@ func _cmd_schedule(args: Dictionary) -> Dictionary:
 	else:
 		_send_due(run, 0)
 	return DevCommand.reply(true, "Schedule %s started on %s" % [run.id, run.clock], data)
+
+
+## Gives `run` its id: the one the client chose ("schedule_id": 8 to 32 hex digits), so that
+## it can name the schedule in a cancel even when the reply to its start never arrived; else
+## a new one. Returns "" or why the id cannot be taken.
+func _take_id(args: Dictionary, run: Run) -> String:
+	var chosen: String = str(args.get("schedule_id", ""))
+	if chosen.is_empty():
+		run.id = "%08x" % (randi() & 0xFFFFFFFF)
+		return ""
+	if chosen.length() < 8 or chosen.length() > 32 or not chosen.is_valid_hex_number():
+		return "'schedule_id' is 8 to 32 hex digits"
+	if _schedules.has(chosen):
+		return "Schedule %s exists already: an id names one schedule" % chosen
+	run.id = chosen
+	return ""
 
 
 ## A client asks ten times a second while a schedule runs, so the reply is the kept status

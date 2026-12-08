@@ -337,6 +337,24 @@ func test_a_recording_stopped_in_its_fixture_runs_none_of_the_commands_left() ->
 
 
 ## Lets `count` process frames pass.
+## The engine's clock counts a step when it begins. A recording stopped from inside one has
+## a last step that never ended, and what is read then is half of it.
+func test_a_recording_stopped_in_the_middle_of_a_step_says_so() -> void:
+	_dev_tools.start(_session)
+	await get_tree().process_frame
+	await _dev_tools.execute("trace_start", {"clock": "physics_tick"})
+	await _steps(3)
+	assert_bool(Engine.is_in_physics_frame()).is_true()
+	var cut: Dictionary = (await _dev_tools.execute("trace_stop"))["data"]
+	assert_bool(cut["changed_after_last_step"]).is_true()
+	await get_tree().process_frame
+	await _dev_tools.execute("trace_start", {"clock": "physics_tick"})
+	await _steps(3)
+	await get_tree().process_frame
+	var whole: Dictionary = (await _dev_tools.execute("trace_stop"))["data"]
+	assert_bool(whole["changed_after_last_step"]).is_false()
+
+
 func _frames(count: int) -> void:
 	for _frame: int in range(count):
 		await get_tree().process_frame

@@ -324,7 +324,11 @@ def test_input_schedule_waits_for_its_start_as_long_as_it_may_take_and_cancels_a
     sent = [made.args[1] for made in send.call_args_list]
     assert sent == ["input_schedule", "input_schedule_cancel"]
     start = send.call_args_list[0]
-    assert start.args[2] == {"events": [], "timeout": 120.0}
+    asked = dict(start.args[2])
+    # The client names the schedule before it asks, and cancels that one by its name.
+    chosen = asked.pop("schedule_id")
+    assert asked == {"events": [], "timeout": 120.0}
+    assert send.call_args_list[1].args[2] == {"schedule_id": chosen}
     assert start.kwargs.get("timeout", devtools.DEFAULT_TIMEOUT_SECONDS) == 120.0
 
 

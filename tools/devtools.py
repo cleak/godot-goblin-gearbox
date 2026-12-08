@@ -1226,8 +1226,8 @@ def wait_for_schedule_result(project_path: Path, schedule_id: str, timeout: floa
 def cancel_schedule_after_failure(project_path: Path, schedule_id: str | None = None) -> None:
     """End a schedule the client gave up on and release what it held; never hides the
     failure itself. `schedule_id` names it: by now it may be over and another client's
-    may run, which the game then leaves alone. Without one (the start went unanswered,
-    so the schedule has no name here) the game ends whichever runs."""
+    may run, which the game then leaves alone. `run_schedule` always names one, the id
+    it chose before the start. Without one the game ends whichever runs."""
     named = {"schedule_id": schedule_id} if schedule_id else None
     _cleanup_after_failure(project_path, "input_schedule_cancel", "cancel the schedule", named)
 
@@ -1238,20 +1238,23 @@ def run_schedule(project_path: Path, schedule: dict, timeout: float) -> dict:
     cannot be followed to its end is cancelled, which releases what it held. Raises
     NoResponseError when the game stops answering, RuntimeError for a reply that makes
     no sense, UsageError when the mailbox cannot be written."""
+    # Chosen here, so the schedule has a name even when the reply to its start is lost: the
+    # cancel after that names it, and ends no schedule another client started.
+    chosen = uuid.uuid4().hex[:16]
     try:
         # The game answers once the fixture ran, and counts `timeout` from before it: the
         # start may take as long as the schedule may, and never less than another command.
         started = send_command(
             project_path,
             "input_schedule",
-            {**schedule, "timeout": timeout},
+            {**schedule, "timeout": timeout, "schedule_id": chosen},
             timeout=max(timeout, DEFAULT_TIMEOUT_SECONDS),
         )
     except NoMailboxError:
         raise  # nothing was sent, so nothing is held
     except NoResponseError:
         # The game may have taken the command and still be in the fixture.
-        cancel_schedule_after_failure(project_path)
+        cancel_schedule_after_failure(project_path, chosen)
         raise
     data = started.get("data")
     schedule_id = data.get("schedule_id") if isinstance(data, dict) else None

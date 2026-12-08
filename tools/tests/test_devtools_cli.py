@@ -1271,12 +1271,17 @@ def test_the_cancel_after_a_lost_schedule_names_that_schedule() -> None:
         assert outcome is lost
         cancel = send.call_args_list[-1]
         assert cancel.args[1:] == ("input_schedule_cancel", {"schedule_id": "run"})
-    # A start that went unanswered gave the schedule no name: the cancel can name none.
+    # A start that went unanswered: the client chose the schedule's name before it asked,
+    # so the cancel names that schedule too, and ends none that another client runs.
     silence = devtools.NoResponseError("no reply to 'input_schedule' after 120s")
     _outcome, send = run_schedule_with([silence, SCHEDULE_CANCELLED], 120.0)
-    cancel = send.call_args_list[-1]
-    assert cancel.args[1] == "input_schedule_cancel"
-    assert not (cancel.args[2] if len(cancel.args) > 2 else cancel.kwargs.get("args"))
+    start, cancel = send.call_args_list[0], send.call_args_list[-1]
+    chosen = start.args[2]["schedule_id"]
+    assert len(chosen) == 16 and set(chosen) <= set("0123456789abcdef")
+    assert cancel.args[1:] == ("input_schedule_cancel", {"schedule_id": chosen})
+    # Each start has a name of its own.
+    _outcome, again = run_schedule_with([silence, SCHEDULE_CANCELLED], 120.0)
+    assert again.call_args_list[0].args[2]["schedule_id"] != chosen
 
 
 def stop_trace(project: Path, trace: dict, output: str | None = None) -> str:
