@@ -115,7 +115,7 @@ var _error_repeats: Dictionary[String, int] = {}
 func _init() -> void:
 	_screenshots = Screenshots.new(self)
 	_input = InputSimulator.new(self, _screenshots, log_event, execute)
-	_trace = Trace.new(self, execute)
+	_trace = Trace.new(self, execute, _input.held_actions)
 	_input.set_recorder(_trace.record_input)
 	_schedule = Schedule.new(self, _input, _trace, log_event)
 	_register_builtin_handlers()
@@ -242,7 +242,8 @@ func register_clock(provider: Callable) -> bool:
 	return true
 
 
-## Removes the clock added with register_clock; only the one that added it can.
+## Removes the clock added with register_clock; only the one that added it can. A schedule
+## or a recording that counts its steps on "game_tick" fails with it, and says so.
 func unregister_clock(provider: Callable) -> void:
 	if _trace.game_clock() == provider:
 		_trace.set_game_clock(Callable())

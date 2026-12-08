@@ -33,7 +33,10 @@ extends RefCounted
 ## meanwhile, and ends at its timeout if nothing moves.
 ##
 ## A schedule that ends any way but "passed" releases every action DevTools holds, and so
-## does input_schedule_cancel. One schedule runs at a time.
+## does input_schedule_cancel. One schedule runs at a time, and it holds its place from
+## before its fixture runs: a fixture may take frames. One that is cancelled meanwhile, or
+## that DevTools stops under, does not begin. A schedule on "game_tick" fails when the game
+## takes that clock away: a clock that is gone is not one that stands still.
 ##
 ## Exact for code that reads input in _physics_process or in _input. Code that polls in
 ## _process sees a press only if it is still held when the next frame is processed.
@@ -85,6 +88,10 @@ class Run:
 	var stalled: int = 0
 	## Why the clock stands still; "" while it moves.
 	var blocked_reason: String = ""
+	## Why it was cancelled while its fixture ran, before it began; "" when it was not.
+	var cancelled: String = ""
+	## True once the game took its clock away: the clock no longer says how far it came.
+	var clock_lost: bool = false
 
 
 var _host: Node = null
@@ -93,6 +100,9 @@ var _trace: Trace = null
 ## Called with (category, message, data) for each log row.
 var _log: Callable = Callable()
 var _run: Run = null
+## The schedule that is running its fixture and has not begun: it holds the place of the one
+## schedule there may be. Null when none is.
+var _starting: Run = null
 ## Schedule id -> its status, oldest first.
 var _schedules: Dictionary = {}
 
@@ -104,6 +114,7 @@ func _init(host: Node, input: InputSimulator, trace: Trace, log_event: Callable)
 	_trace = trace
 	_log = log_event
 	_trace.step_ended.connect(_on_step_ended)
+	_trace.game_clock_lost.connect(_on_game_clock_lost)
 
 
 ## The schedule commands, by action name.
@@ -115,8 +126,12 @@ func handlers() -> Dictionary:
 	}
 
 
-## Ends the running schedule as cancelled and releases every held action.
+## Ends the running schedule as cancelled and releases every held action. One that is still
+## running its fixture does not begin when that is done.
 func cancel(reason: String) -> void:
+	if _starting != null:
+		_starting.cancelled = reason
+		_starting = null
 	if _run != null:
 		_finish(STATUS_CANCELLED, "Schedule %s cancelled: %s" % [_run.id, reason])
 
@@ -129,17 +144,25 @@ func _cmd_schedule(args: Dictionary) -> Dictionary:
 	if problem.is_empty() and not _trace.attach():
 		problem = Trace.OUTSIDE_TREE
 	if problem.is_empty():
+		# The place is held from here on: the fixture may take frames, and a schedule that
+		# began meanwhile would have the rest of this one's fixture run under it.
+		run.id = "%08x" % (randi() & 0xFFFFFFFF)
+		_starting = run
 		problem = await _trace.begin_at_step_edge(args.get("fixture", []), run.fixture)
+		if _starting == run:
+			_starting = null
+		if not run.cancelled.is_empty():
+			# Cancelled, or DevTools stopped: what it would press nothing would release.
+			problem = "The schedule was cancelled before it began: %s" % run.cancelled
 	if problem.is_empty():
-		# The fixture and the wait took time: another client's schedule can have begun.
-		problem = _busy()
+		# The fixture may have taken the game's clock away with the scene that had it.
+		problem = _trace.step_clock_error(run.clock)
 	var first: Dictionary = {}
 	if problem.is_empty():
 		first = _trace.snapshot(run.capture)
 		problem = str(first.get("error", ""))
 	if not problem.is_empty():
 		return DevCommand.reply(false, problem)
-	run.id = "%08x" % (randi() & 0xFFFFFFFF)
 	run.base = _trace.clock_value(run.clock)
 	run.begin = _trace.clocks()
 	if not run.checkpoints.is_empty() and run.checkpoints[0] == 0:
@@ -175,6 +198,8 @@ func _cmd_status(args: Dictionary) -> Dictionary:
 
 func _cmd_cancel(_args: Dictionary) -> Dictionary:
 	if _run == null:
+		# One that is still running its fixture is not running yet, and never will.
+		cancel("asked by a client")
 		var released: Array[String] = _input.release_all()
 		return DevCommand.reply(true, "No schedule is running", {"cleared_actions": released})
 	var schedule_id: String = _run.id
@@ -184,6 +209,8 @@ func _cmd_cancel(_args: Dictionary) -> Dictionary:
 
 ## Why no schedule can start right now; "" when one can.
 func _busy() -> String:
+	if _starting != null:
+		return "Schedule %s is starting: one at a time" % _starting.id
 	return "" if _run == null else "Schedule %s is running: one at a time" % _run.id
 
 
@@ -357,6 +384,18 @@ func _on_step_ended() -> void:
 		_send_due(run, done)
 
 
+## The game took its clock away, or put another in its place: a schedule that counts its
+## steps on it has nothing left to count, and waiting would not bring it back.
+func _on_game_clock_lost() -> void:
+	if _run == null or _run.clock != Trace.CLOCK_GAME:
+		return
+	var run: Run = _run
+	run.clock_lost = true
+	var at: String = "at tick %d of %d" % [run.done, run.last_tick]
+	var failed: String = "Schedule %s failed: the game's clock was removed %s" % [run.id, at]
+	_finish(InputSimulator.STATUS_FAILED, failed)
+
+
 func _finish(status: String, message: String) -> void:
 	var released: Array[String] = []
 	if status != InputSimulator.STATUS_PASSED:
@@ -372,6 +411,10 @@ func _finish(status: String, message: String) -> void:
 ## is appended.
 func _keep(status: String, message: String, released: Array[String] = []) -> void:
 	var run: Run = _run
+	# A clock that is gone says nothing: the steps that were done when the last one ended.
+	var completed: int = run.done
+	if not run.clock_lost:
+		completed = _trace.clock_value(run.clock) - run.base
 	_schedules[run.id] = {
 		"schedule_id": run.id,
 		"status": status,
@@ -382,7 +425,7 @@ func _keep(status: String, message: String, released: Array[String] = []) -> voi
 		"begin": run.begin,
 		"end": _trace.clocks(),
 		"last_tick": run.last_tick,
-		"completed_ticks": _trace.clock_value(run.clock) - run.base,
+		"completed_ticks": completed,
 		"blocked": not run.blocked_reason.is_empty(),
 		"blocked_reason": run.blocked_reason,
 		"wait_when_blocked": run.wait_when_blocked,

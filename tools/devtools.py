@@ -1005,8 +1005,15 @@ def cmd_input_sequence(args: argparse.Namespace, project_path: Path) -> int:
         sequence_id = data.get("sequence_id") if isinstance(data, dict) else None
         if not isinstance(sequence_id, str) or not sequence_id:
             raise RuntimeError("the game returned no sequence id")
-        # The game enforces `timeout`; the margin covers its screenshots and this polling.
-        result = wait_for_sequence_result(project_path, sequence_id, timeout=args.timeout + 15.0)
+        try:
+            # The game enforces `timeout`; the margin covers its screenshots and this polling.
+            result = wait_for_sequence_result(
+                project_path, sequence_id, timeout=args.timeout + 15.0
+            )
+        except UsageError:
+            # The mailbox took no status command, and the sequence goes on in the game.
+            clear_inputs_after_sequence_failure(project_path)
+            raise
     except NoMailboxError:
         raise  # nothing was sent, so nothing is held
     except NoResponseError:
@@ -1114,12 +1121,41 @@ def cmd_trace_start(args: argparse.Namespace, project_path: Path) -> int:
 def artifact_file(project_path: Path, given: str | None, default_name: str) -> Path:
     """Where a command writes a file of its own: under the project's artifacts/ folder,
     which git ignores and Godot does not scan. Raises UsageError for any other place:
-    a pre-approved command must not be able to write wherever its arguments say."""
+    a pre-approved command must not be able to write wherever its arguments say. The
+    place is where the links on the way lead, for the default name as for a given one."""
     artifacts = (project_path / "artifacts").resolve()
-    target = (project_path / given).resolve() if given else artifacts / TRACE_FOLDER / default_name
+    named = project_path / given if given else artifacts / TRACE_FOLDER / default_name
+    target = named.resolve()
     if artifacts not in target.parents:
-        raise UsageError(f"--output must name a file under {artifacts}, got {given}")
+        if given:
+            raise UsageError(f"--output must name a file under {artifacts}, got {given}")
+        raise UsageError(
+            f"{named.parent} leads out of {artifacts}, to {target.parent}: nothing is saved there"
+        )
     return target
+
+
+def trace_file_name() -> str:
+    """The name a saved trace gets when none is given: the UTC time, then a random tail,
+    so that two sessions that stop in the same second do not name the same file."""
+    stamp = time.strftime("%Y%m%d_%H%M%S", time.gmtime())
+    return f"trace_{stamp}_{uuid.uuid4().hex[:8]}.json"
+
+
+def write_trace(target: Path, text: str, replace: bool) -> Path:
+    """Save a trace and return its file. With `replace` the caller named the file, and
+    what is there goes. Without, the file is a new one: when `target` exists already,
+    the trace takes another default name beside it."""
+    if replace:
+        target.write_text(text, encoding="utf-8", newline="\n")
+        return target
+    while True:
+        try:
+            with target.open("x", encoding="utf-8", newline="\n") as file:
+                file.write(text)
+            return target
+        except FileExistsError:
+            target = target.with_name(trace_file_name())
 
 
 def addon_digest(project_path: Path) -> str:
@@ -1133,21 +1169,27 @@ def addon_digest(project_path: Path) -> str:
 
 def cmd_trace_stop(args: argparse.Namespace, project_path: Path) -> int:
     """Stop the recording and save the trace under artifacts/."""
-    stamp = time.strftime("%Y%m%d_%H%M%S", time.gmtime())
-    target = artifact_file(project_path, args.output, f"trace_{stamp}.json")
+    target = artifact_file(project_path, args.output, trace_file_name())
     result = send_command(project_path, "trace_stop")
     trace = result.get("data")
     if result.get("success") and isinstance(trace, dict):
         trace["addon_sha256"] = addon_digest(project_path)
         target.parent.mkdir(parents=True, exist_ok=True)
         (project_path / "artifacts" / ".gdignore").touch()
-        target.write_text(json.dumps(trace, indent=2) + "\n", encoding="utf-8", newline="\n")
+        text = json.dumps(trace, indent=2) + "\n"
+        target = write_trace(target, text, replace=bool(args.output))
 
     def show(reply: dict) -> None:
         print(f"Trace saved: {target}")
         print(reply["message"])
         if trace.get("truncated"):
             print("Warning: the recording filled up; the trace is cut short", file=sys.stderr)
+        if trace.get("changed_after_last_step"):
+            print(
+                "Warning: the state changed after the last recorded step while the clock stood "
+                "still: a replay refuses this trace",
+                file=sys.stderr,
+            )
         if trace.get("mid_step_inputs"):
             print(
                 f"Warning: {trace['mid_step_inputs']} input(s) arrived in the middle of a "
@@ -1179,8 +1221,22 @@ def run_schedule(project_path: Path, schedule: dict, timeout: float) -> dict:
     input_schedule_status, or of input_schedule when it did not start. A schedule that
     cannot be followed to its end is cancelled, which releases what it held. Raises
     NoResponseError when the game stops answering, RuntimeError for a reply that makes
-    no sense."""
-    started = send_command(project_path, "input_schedule", {**schedule, "timeout": timeout})
+    no sense, UsageError when the mailbox cannot be written."""
+    try:
+        # The game answers once the fixture ran, and counts `timeout` from before it: the
+        # start may take as long as the schedule may, and never less than another command.
+        started = send_command(
+            project_path,
+            "input_schedule",
+            {**schedule, "timeout": timeout},
+            timeout=max(timeout, DEFAULT_TIMEOUT_SECONDS),
+        )
+    except NoMailboxError:
+        raise  # nothing was sent, so nothing is held
+    except NoResponseError:
+        # The game may have taken the command and still be in the fixture.
+        cancel_schedule_after_failure(project_path)
+        raise
     data = started.get("data")
     schedule_id = data.get("schedule_id") if isinstance(data, dict) else None
     if not started.get("success", False) or not isinstance(schedule_id, str):
@@ -1188,7 +1244,7 @@ def run_schedule(project_path: Path, schedule: dict, timeout: float) -> dict:
     try:
         # The game enforces `timeout`; the margin covers this polling.
         return wait_for_schedule_result(project_path, schedule_id, timeout=timeout + 15.0)
-    except (NoResponseError, RuntimeError):
+    except (NoResponseError, RuntimeError, UsageError):
         cancel_schedule_after_failure(project_path)
         raise
 

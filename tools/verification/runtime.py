@@ -13,7 +13,8 @@ as "inspected": false, and opening them stays the reviewer's job.
 It ends "unsupported", never "pass", where no frame can be rendered: no display, or a
 game that answers as headless. It fails when a scenario fails, when one took no
 screenshot although the profile asks for one, and when the engine logged an error while
-the game ran. Whatever happens the simulated inputs are released, the game is asked to
+the game ran, or the game can no longer say how many (it ended by itself, or does not
+answer). Whatever happens the simulated inputs are released, the game is asked to
 quit, and what does not quit is killed: the process tree this started, by its handle,
 and nothing else.
 """
@@ -22,13 +23,14 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import shutil
 import subprocess
 import sys
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import devtools
 import test_shards
@@ -104,6 +106,14 @@ def _wait(root: Path, group: slot_pool.ProcessGroup, seconds: float) -> dict | N
     return None
 
 
+def _kept_name(scenario: str, picture: str) -> str:
+    """The file name a scenario's screenshot is kept under: the scenario's whole path,
+    without its ".json", then the picture's own name. test/sequences/a/smoke.json and
+    test/sequences/b/smoke.json both take a smoke.png, and each keeps its own."""
+    parts = PurePosixPath(scenario.replace("\\", "/")).with_suffix("").parts
+    return "__".join([*(re.sub("[/:]", "_", part) for part in parts), picture])
+
+
 def _run_scenario(root: Path, scenario: str, seconds: float, shots: Path, found: Outcome) -> None:
     row: dict = {"scenario": scenario, "status": "failed", "message": "", "screenshots": []}
     found.scenarios.append(row)
@@ -133,8 +143,16 @@ def _run_scenario(root: Path, scenario: str, seconds: float, shots: Path, found:
         if not source.is_file():
             found.problems.append(f"{scenario}: the screenshot {source.name} is not on disk")
             continue
+        target = shots / _kept_name(scenario, source.name)
+        kept = {shot["path"]: shot["scenario"] for shot in found.screenshots}
+        other = kept.get(str(target), scenario)
+        if other != scenario:
+            found.problems.append(
+                f"{scenario}: the screenshot {source.name} would replace the one kept for "
+                f"{other}: both are named {target.name} in the run folder"
+            )
+            continue
         shots.mkdir(parents=True, exist_ok=True)
-        target = shots / f"{Path(scenario).stem}__{source.name}"
         shutil.copyfile(source, target)
         entry = {
             "scenario": scenario,
@@ -252,11 +270,31 @@ def _drive(
                 f"{row['scenario']}: took {len(row['screenshots'])} screenshot(s), the "
                 f"profile asks for {wanted}: a scenario shows what it reached"
             )
-    with contextlib.suppress(devtools.NoResponseError, devtools.UsageError):
-        last = devtools.send_command(root, "ping", timeout=5.0)
-        errors = (last.get("data") or {}).get("errors", 0)
-        if errors:
-            found.problems.append(
-                f"the engine logged {errors} error(s) while the game ran: "
-                "devtools.py logs --category error"
-            )
+    _read_engine_errors(root, group, found)
+
+
+def _read_engine_errors(root: Path, group: slot_pool.ProcessGroup, found: Outcome) -> None:
+    """Ask the game, last of all, how many errors the engine logged. A run that cannot
+    learn the number has a problem and never a pass: the game ended by itself, it did
+    not answer, or its answer holds no count."""
+    last: dict = {}
+    why = ""
+    if group.process.poll() is None:
+        try:
+            last = devtools.send_command(root, "ping", timeout=5.0)
+        except (devtools.NoResponseError, devtools.UsageError) as error:
+            why = str(error)
+    data = last.get("data")
+    errors = data.get("errors") if last.get("success") and isinstance(data, dict) else None
+    if isinstance(errors, bool) or not isinstance(errors, int | float):
+        code = group.process.poll()
+        if code is not None:
+            why = f"the game ended by itself, with exit code {code}"
+        elif last:
+            why = f"the game's answer holds no count: {last.get('message', '')}"
+        found.problems.append(f"the engine's error count could not be read: {why}")
+    elif errors:
+        found.problems.append(
+            f"the engine logged {errors} error(s) while the game ran: "
+            "devtools.py logs --category error"
+        )

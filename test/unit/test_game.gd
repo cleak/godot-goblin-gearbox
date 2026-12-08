@@ -178,6 +178,43 @@ func test_the_snapshot_agrees_with_what_ordinary_input_did() -> void:
 		DirAccess.remove_absolute(folder.path_join(part))
 
 
+## The size is rules state too: the same player, lamps and moves on a wider board are another
+## state, where a move this board blocks goes through.
+func test_the_snapshot_holds_the_size_of_the_board() -> void:
+	# As in the test above: wake the autoload, or stand in for it.
+	var autoload: Node = get_node_or_null(^"/root/DevTools")
+	var dev_tools: DevToolsScript = null
+	if autoload is DevToolsScript:
+		dev_tools = autoload
+	else:
+		dev_tools = auto_free(DevToolsScript.new())
+		dev_tools.name = "DevTools"
+		get_tree().root.add_child(dev_tools)
+	var asleep: bool = not dev_tools.is_enabled()
+	var session: String = "gdunit_size_%d" % OS.get_process_id()
+	var game: Game = _game
+	if asleep:
+		dev_tools.start(session)
+		game = auto_free(MAIN_SCENE.instantiate())
+		add_child(game)
+		await get_tree().physics_frame
+	var reply: Dictionary = await dev_tools.execute("snapshot")
+	var state: Dictionary = reply["data"]["state"]
+	assert_that(state.get("size")).is_equal({"x": game.board_size.x, "y": game.board_size.y})
+	assert_that(state.get("size")).is_equal({"x": 7, "y": 5})
+	if not asleep:
+		return  # a live session and its mailbox are not this test's to end
+	game.free()
+	dev_tools.stop()
+	if dev_tools != autoload:
+		get_tree().root.remove_child(dev_tools)
+	var folder: String = OS.get_user_data_dir().path_join("devtools_" + session)
+	for part: String in ["commands", "results", ""]:
+		for file: String in DirAccess.get_files_at(folder.path_join(part)):
+			DirAccess.remove_absolute(folder.path_join(part).path_join(file))
+		DirAccess.remove_absolute(folder.path_join(part))
+
+
 ## Presses `action` for one whole physics tick, then releases it.
 func _tap(action: StringName) -> void:
 	Input.action_press(action)

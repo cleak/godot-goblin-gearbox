@@ -10,11 +10,25 @@ a checkpoint at each recorded step) and compares what comes back:
     diverged             a checkpoint differs. The first one is named, with the paths in
                          the state that differ: where the runs part, not that they did
     events_diverged      the snapshots agree and the game's events do not
+    events_lost          the snapshots agree, and the game let go of the replay's first
+                         events before they were read (it keeps the newest only): they
+                         could not be compared, so it is no match
     blocked, timed_out,
     failed               the schedule did not reach its last step, and why
     unsupported          this trace cannot be played here, and it is not tried: another
                          schema version, another engine build, another project, a clock
-                         the game does not have. An old trace is never read as a new one
+                         the game does not have, a recording cut short, or one whose
+                         state changed after its last step. An old trace is never read as
+                         a new one
+
+The events compared are those of the steps: from the first checkpoint to the last one,
+in the recording and in the replay alike. What the game emits once the schedule ended
+cannot stand in for an event that was missing during it. An event compares by its kind
+and by the digest of its whole data; "data" itself shows a long list cut.
+
+An input the recording sent after its last step has a tick past the trace's `ticks`. No
+recorded step saw it, so it is no part of the schedule, which would wait for a step the
+recording did not have: it is sent once the schedule passed, as the recording sent it.
 
 What "the same" promises. For rules state (integers, ids, counts, what the game puts in
 its snapshot) the digests are equal or the replay diverged. A body the physics engine
@@ -33,6 +47,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -45,6 +60,7 @@ TRACE_VERSION = 1
 MATCH = "match"
 DIVERGED = "diverged"
 EVENTS_DIVERGED = "events_diverged"
+EVENTS_LOST = "events_lost"
 UNSUPPORTED = "unsupported"
 DIFFERENCES_MAX = 20
 LOG_ROWS = 200
@@ -104,15 +120,22 @@ def refusal(trace: dict, game: dict, capabilities: dict) -> str:
         return f"the trace runs on the clock {trace['clock']}, which this game does not have"
     if trace["truncated"]:
         return "the recording filled up and was cut short: there is no whole run to play"
+    if trace.get("changed_after_last_step"):
+        return (
+            "the state changed after the last recorded step and no step followed (the "
+            "clock stood still): no checkpoint holds how the run ended"
+        )
     return ""
 
 
 def schedule_of(trace: dict) -> dict:
-    """The tick schedule that plays `trace`: its fixture, its inputs, and a checkpoint at
-    every step the recording took one."""
+    """The tick schedule that plays `trace`: its fixture, the inputs of its steps, and a
+    checkpoint at every step the recording took one. An input sent after the last step
+    is not in it (`inputs_after_end`)."""
     events = [
         {key: row[key] for key in ("tick", "action", "pressed", "strength")}
         for row in trace["inputs"]
+        if row["tick"] <= trace["ticks"]
     ]
     return {
         "clock": trace["clock"],
@@ -122,6 +145,14 @@ def schedule_of(trace: dict) -> dict:
         "capture": trace["capture"],
         "on_block": "fail",
     }
+
+
+def inputs_after_end(trace: dict) -> list[dict]:
+    """The inputs the recording sent after its last step, in the order sent. No recorded
+    step saw them: scheduled, each would make the replay wait for a step the recording
+    did not have, and a recording that ended with the clock standing still could not be
+    played at all."""
+    return [row for row in trace["inputs"] if row["tick"] > trace["ticks"]]
 
 
 def differences(recorded: Any, replayed: Any, path: str = "") -> list[str]:
@@ -189,6 +220,17 @@ def compare(trace: dict, outcome: dict) -> dict | None:
     return None
 
 
+def _same_event(old: dict, new: dict) -> bool:
+    if old["kind"] != new["kind"]:
+        return False
+    if "digest" in old and "digest" in new:
+        # Of the whole data: "data" shows a long list cut, and two that differ only past
+        # the cut look the same there.
+        return old["digest"] == new["digest"]
+    # A trace recorded before events had a digest: what is shown is all there is.
+    return old["data"] == new["data"]
+
+
 def compare_events(recorded: list[dict], replayed: list[dict]) -> dict | None:
     """The first game event that is not the recorded one (kind and data, in order), or
     None when the recorded events all came again."""
@@ -196,9 +238,29 @@ def compare_events(recorded: list[dict], replayed: list[dict]) -> dict | None:
         if index >= len(replayed):
             return {"index": index, "reason": "missing", "recorded": old, "replayed": None}
         new = replayed[index]
-        if (old["kind"], old["data"]) != (new["kind"], new["data"]):
+        if not _same_event(old, new):
             return {"index": index, "reason": "differs", "recorded": old, "replayed": new}
     return None
+
+
+def events_until(events: list[dict], cursor: int) -> list[dict]:
+    """The events up to the one numbered `cursor`: those a run had emitted when the
+    snapshot with that event cursor was read."""
+    return [row for row in events if row["sequence"] <= cursor]
+
+
+def new_bundle_folder(bundles: Path, stem: str) -> Path:
+    """Make the folder of one failed replay and return it: the UTC time, a random tail,
+    the trace's name. It is never one that exists, so two replays of one trace that fail
+    in the same second each keep their own."""
+    stamp = runner.utc_now().replace(":", "").replace("-", "")[:15]
+    while True:
+        folder = bundles / f"{stamp}_{uuid.uuid4().hex[:8]}_{stem}"
+        try:
+            folder.mkdir(parents=True)
+        except FileExistsError:
+            continue
+        return folder
 
 
 def write_bundle(
@@ -264,17 +326,40 @@ def run(project: Path, trace_path: Path, timeout: float, bundles: Path) -> Resul
         result.message = f"{count} checkpoint(s) over {steps} step(s) agree"
     else:
         _leave_bundle(project, trace_path, result, bundles)
+    if status == "passed":
+        # After the bundle, whose screenshot is of the last step. The game is left as the
+        # recording left it: a key the recording released at its end is not held here.
+        for row in inputs_after_end(trace):
+            command = "input_press" if row["pressed"] else "input_release"
+            asked = {"action": row["action"], "strength": row["strength"]}
+            devtools.send_command(project, command, asked)
     return result
 
 
 def _compare_events(project: Path, trace: dict, result: Result) -> None:
     taken = result.outcome.get("checkpoints") or [{}]
     cursor = (taken[0].get("snapshot") or {}).get("event_cursor", 0)
+    # The same span on both sides, the first checkpoint to the last: the game goes on
+    # after the schedule, and what it emits then is no event of the replay.
+    end = (taken[-1].get("snapshot") or {}).get("event_cursor", cursor)
+    last = max(trace["checkpoints"], key=lambda row: row["tick"])
+    recorded = events_until(trace["events"], last["snapshot"]["event_cursor"])
+    if not recorded:
+        return
     # As many as the trace holds: the game reads back no more in one reply than a trace keeps.
-    asked = {"after": cursor, "limit": max(1, len(trace["events"]))}
-    reply = devtools.send_command(project, "events", asked)
-    replayed = (reply.get("data") or {}).get("events", [])
-    odd = compare_events(trace["events"], replayed)
+    asked = {"after": cursor, "limit": len(recorded)}
+    data = devtools.send_command(project, "events", asked).get("data") or {}
+    if data.get("gap"):
+        # What came back begins somewhere in the middle: compared with the recording's
+        # first events it would differ, or agree, by chance.
+        result.status = EVENTS_LOST
+        result.message = (
+            f"the game let go of {data.get('dropped', 'some')} event(s) of the replay "
+            "before they were read (it keeps the newest only): the snapshots agree, the "
+            "events could not be compared"
+        )
+        return
+    odd = compare_events(recorded, events_until(data.get("events", []), end))
     if odd is not None:
         result.status = EVENTS_DIVERGED
         result.first_divergence = odd
@@ -283,18 +368,18 @@ def _compare_events(project: Path, trace: dict, result: Result) -> None:
 
 
 def _leave_bundle(project: Path, trace_path: Path, result: Result, bundles: Path) -> None:
-    stamp = runner.utc_now().replace(":", "").replace("-", "")[:15]
-    folder = bundles / f"{stamp}_{trace_path.stem}"
+    folder = new_bundle_folder(bundles, trace_path.stem)
+    # The time and the random tail: the capture of one bundle is never another's.
+    shot_name = f"replay_{folder.name[:24]}.png"
     rows: list[str] = []
     screenshot = ""
     try:
         log = devtools.get_mailbox_paths(devtools.get_user_data_path(project))["log"]
         if log.is_file():
             rows = [line for line, _row in devtools.read_log(log, LOG_ROWS)]
-        shot = devtools.send_command(project, "screenshot", {"filename": f"replay_{stamp}.png"})
+        shot = devtools.send_command(project, "screenshot", {"filename": shot_name})
         if shot.get("success"):
             copied = folder / "screenshot.png"
-            folder.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(shot["data"]["path"], copied)
             screenshot = str(copied)
         else:

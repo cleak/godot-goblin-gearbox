@@ -120,6 +120,12 @@ func handlers() -> Dictionary:
 	}
 
 
+## The actions DevTools pressed and has not released: a recording does not begin while there
+## are any (dev_tools_trace.gd).
+func held_actions() -> Array[String]:
+	return _held.duplicate()
+
+
 ## Releases every action DevTools holds; returns their names.
 func release_all() -> Array[String]:
 	var released: Array[String] = _held.duplicate()

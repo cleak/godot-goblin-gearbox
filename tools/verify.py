@@ -1216,11 +1216,10 @@ def cmd_replay(args: argparse.Namespace) -> int:
             print(f"  {line}")
     if result.bundle:
         print(f"Failure bundle: {result.bundle}")
-    if result.status == replay.UNSUPPORTED:
-        print(f"replay: UNSUPPORTED: {result.message}")
-        return runner.EXIT_INFRASTRUCTURE
     print(f"replay: {result.status.upper()}: {result.message}")
-    return runner.EXIT_FAILED
+    # A trace that cannot be played and events that were lost say nothing about the game.
+    could_not_judge = result.status in (replay.UNSUPPORTED, replay.EVENTS_LOST)
+    return runner.EXIT_INFRASTRUCTURE if could_not_judge else runner.EXIT_FAILED
 
 
 def build_parser() -> argparse.ArgumentParser:

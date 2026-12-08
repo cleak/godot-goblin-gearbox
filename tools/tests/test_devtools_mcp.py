@@ -275,6 +275,40 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(everything["content"][0]["text"].count("\n"), 2)
 
 
+def test_a_started_run_is_ended_when_the_mailbox_takes_no_status_command() -> None:
+    """The sequence or the schedule goes on in the game: the server that can no longer
+    ask about it tries to release what it holds, and the result is the error it met."""
+    refusal = devtools.UsageError("cannot write the mailbox")
+    done = {"success": True, "message": "done", "data": {}}
+    for tool, arguments, started, cleanup in (
+        ("input_sequence", {"steps": [{"type": "clear"}]}, {"sequence_id": "seq"}, "input_clear"),
+        ("input_schedule", {"events": []}, {"schedule_id": "run"}, "input_schedule_cancel"),
+    ):
+        replies = [{"success": True, "message": "started", "data": started}, refusal, done]
+        with (
+            patch.object(devtools, "send_command", side_effect=replies) as send,
+            patch.object(devtools.time, "sleep"),
+        ):
+            result = call(tool, arguments | {"timeout": 5})
+        assert result["isError"]
+        assert result["content"][0]["text"] == "cannot write the mailbox"
+        assert [sent.args[1] for sent in send.call_args_list] == [tool, f"{tool}_status", cleanup]
+
+
+def test_input_schedule_waits_for_its_start_as_long_as_it_may_take_and_cancels_after() -> None:
+    silence = devtools.NoResponseError("no reply to 'input_schedule' after 120s")
+    cancelled = {"success": True, "message": "No schedule is running", "data": {}}
+    with patch.object(devtools, "send_command", side_effect=[silence, cancelled]) as send:
+        result = call("input_schedule", {"events": [], "timeout": 120})
+    assert result["isError"]
+    assert result["content"][0]["text"] == f"No response: {silence}"
+    sent = [made.args[1] for made in send.call_args_list]
+    assert sent == ["input_schedule", "input_schedule_cancel"]
+    start = send.call_args_list[0]
+    assert start.args[2] == {"events": [], "timeout": 120.0}
+    assert start.kwargs.get("timeout", devtools.DEFAULT_TIMEOUT_SECONDS) == 120.0
+
+
 class StdioTests(unittest.TestCase):
     def test_the_server_answers_over_stdio_one_line_per_message(self) -> None:
         messages = [

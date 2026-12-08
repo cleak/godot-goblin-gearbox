@@ -73,12 +73,14 @@
         "required": ["sequence", "kind", "data"],
         "properties": {
           "sequence": {"type": "integer", "minimum": 1},
-          "kind": {"type": "string"}
+          "kind": {"type": "string"},
+          "digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
         }
       }
     },
     "events_complete": {"type": "boolean"},
     "truncated": {"type": "boolean"},
+    "changed_after_last_step": {"type": "boolean"},
     "mid_step_inputs": {"type": "integer", "minimum": 0},
     "addon_sha256": {"type": "string"}
   },

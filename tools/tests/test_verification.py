@@ -27,6 +27,7 @@ from verification import (  # noqa: E402
     replay,
     requirements,
     runner,
+    runtime,
     schema,
 )
 
@@ -1050,6 +1051,166 @@ def test_the_pinned_complexity_tool_measures_a_known_function(tmp_path: Path) ->
     assert "typed.gd" in found.unmeasured or found.measured.get("typed.gd") == {"f": 1}
 
 
+# ------------------------------------------------------------------------ runtime
+
+RUNTIME_POLICY = {
+    "launch_arguments": [],
+    "start_seconds": 5,
+    "scenario_seconds": 5,
+    "screenshots_required": 1,
+}
+PONG = {"success": True, "message": "pong", "data": {"headless": False, "errors": 0}}
+
+
+class _Game:
+    """A rendered game as runtime.run meets it: a process, and the answers to its
+    commands. Every scenario takes one picture, smoke.png, in the one folder the game
+    keeps its screenshots in. `last` answers the last ping (an error is raised);
+    `ends_with` is the exit code of a game that ends by itself after its scenario."""
+
+    def __init__(self, folder: Path, last: object = PONG, ends_with: int | None = None) -> None:
+        self.folder, self.last, self.ends_with = folder, last, ends_with
+        self.process = self
+        self.code: int | None = None
+        self.sent: list[str] = []
+        self.pictures = 0
+
+    def poll(self) -> int | None:
+        return self.code
+
+    def wait(self, timeout: float | None = None) -> int:
+        assert self.code is not None, "the game was neither asked to quit nor gone"
+        return self.code
+
+    def kill(self) -> None:
+        self.code = -9
+
+    def close(self) -> None:
+        pass
+
+    def send(self, _root: Path, action: str, args: dict | None = None, **_how: object) -> dict:
+        if self.code is not None:
+            raise runtime.devtools.NoResponseError(f"no reply to '{action}'")
+        self.sent.append(action)
+        if action == "ping":
+            answer = PONG if self.sent.count("ping") == 1 else self.last
+            if isinstance(answer, Exception):
+                raise answer
+            return dict(answer)
+        if action == "input_sequence":
+            self.pictures += 1
+            self.folder.mkdir(parents=True, exist_ok=True)
+            (self.folder / "smoke.png").write_text(f"picture {self.pictures}", encoding="utf-8")
+            started = {"sequence_id": f"seq{self.pictures}"}
+            return {"success": True, "message": "started", "data": started}
+        if action == "input_sequence_status":
+            self.code = self.ends_with
+            shot = {"path": str(self.folder / "smoke.png")}
+            row = {"step": 0, "type": "screenshot", "status": "ok", "result": shot}
+            ended = {"status": "passed", "completed_steps": 1, "results": [row]}
+            return {"success": True, "message": "completed", "data": ended | (args or {})}
+        if action == "quit":
+            self.code = 0
+        return {"success": True, "message": action, "data": {}}
+
+
+def _play(folder: Path, monkeypatch, game: _Game, scenarios: list[str]) -> runtime.Outcome:
+    """runtime.run on `scenarios` (one screenshot step each) against `game`."""
+    root = folder / "project"
+    _write(root, {name: '{"steps": [{"type": "screenshot"}]}' for name in scenarios})
+    monkeypatch.setattr(runtime.slot_pool.ProcessGroup, "launch", lambda *_a, **_how: game)
+    monkeypatch.setattr(runtime.devtools, "send_command", game.send)
+    return runtime.run(
+        root=root,
+        scenarios=scenarios,
+        policy=RUNTIME_POLICY,
+        run_folder=folder / "run",
+        session="played",
+        pwsh="pwsh",
+    )
+
+
+def test_scenarios_of_the_same_name_each_keep_their_own_screenshot(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Both take a smoke.png: kept under the file name of the scenario alone, the second
+    replaced the first, whose row went on naming the hash of a file that was gone."""
+    scenarios = ["test/sequences/a/smoke.json", "test/sequences/b/smoke.json"]
+    found = _play(tmp_path, monkeypatch, _Game(tmp_path / "shots"), scenarios)
+    assert (found.status, found.problems) == (runner.PASS, [])
+    assert [shot["scenario"] for shot in found.screenshots] == scenarios
+    kept = [Path(shot["path"]) for shot in found.screenshots]
+    assert [path.read_text("utf-8") for path in kept] == ["picture 1", "picture 2"]
+    assert [shot["sha256"] for shot in found.screenshots] == [
+        runner.sha256_file(path) for path in kept
+    ]
+    assert sorted(path.name for path in (tmp_path / "run" / "screenshots").iterdir()) == [
+        "test__sequences__a__smoke__smoke.png",
+        "test__sequences__b__smoke__smoke.png",
+    ]
+
+
+def test_a_screenshot_never_replaces_the_one_kept_for_another_scenario(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Two spellings of one file are two scenarios to the registry and one name in the
+    run folder: the second picture is a problem, not a file over the first."""
+    scenarios = ["test/sequences/smoke.json", "./test/sequences/smoke.json"]
+    found = _play(tmp_path, monkeypatch, _Game(tmp_path / "shots"), scenarios)
+    assert found.status == runner.FAIL
+    assert found.problems[0] == (
+        "./test/sequences/smoke.json: the screenshot smoke.png would replace the one kept "
+        "for test/sequences/smoke.json: both are named test__sequences__smoke__smoke.png "
+        "in the run folder"
+    )
+    (shot,) = found.screenshots
+    assert Path(shot["path"]).read_text("utf-8") == "picture 1"
+    assert shot["sha256"] == runner.sha256_file(Path(shot["path"]))
+
+
+def test_a_run_that_cannot_read_the_engines_error_count_does_not_pass(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Every scenario passed, and then the game ended by itself, did not answer, or
+    answered without a count: nothing says the engine logged no error."""
+    unread = "the engine's error count could not be read: "
+    silence = runtime.devtools.NoResponseError("no reply to 'ping' after 5s")
+    cases: dict[str, tuple[_Game, str]] = {
+        "ended": (
+            _Game(tmp_path / "a", ends_with=3),
+            f"{unread}the game ended by itself, with exit code 3",
+        ),
+        "silent": (_Game(tmp_path / "b", last=silence), f"{unread}{silence}"),
+        "refused": (
+            _Game(tmp_path / "c", last={"success": False, "message": "no", "data": {"errors": 0}}),
+            f"{unread}the game's answer holds no count: no",
+        ),
+        "no count": (
+            _Game(tmp_path / "d", last={"success": True, "message": "pong", "data": None}),
+            f"{unread}the game's answer holds no count: pong",
+        ),
+    }
+    for name, (game, problem) in cases.items():
+        found = _play(tmp_path / name, monkeypatch, game, ["test/sequences/smoke.json"])
+        assert [row["status"] for row in found.scenarios] == ["passed"], name
+        assert (found.status, found.problems) == (runner.FAIL, [problem]), name
+    # A game that ended is asked nothing more; one that still runs is released and quit.
+    assert "quit" not in cases["ended"][0].sent
+    assert cases["silent"][0].sent[-2:] == ["input_clear", "quit"]
+
+
+def test_the_engines_error_count_is_what_the_last_answer_says(tmp_path: Path, monkeypatch) -> None:
+    for errors, status in ((0, runner.PASS), (2, runner.FAIL)):
+        last = {"success": True, "message": "pong", "data": {"headless": False, "errors": errors}}
+        game = _Game(tmp_path / "shots", last=last)
+        found = _play(tmp_path / str(errors), monkeypatch, game, ["test/sequences/smoke.json"])
+        assert found.status == status
+        assert [problem.split(":")[0] for problem in found.problems] == (
+            [f"the engine logged {errors} error(s) while the game ran"] if errors else []
+        )
+        assert game.sent[-3:] == ["ping", "input_clear", "quit"]
+
+
 # ------------------------------------------------------------------------- replay
 
 
@@ -1188,6 +1349,158 @@ def test_a_failure_bundle_holds_what_is_needed_to_see_it_again(tmp_path: Path) -
     with pytest.raises(runner.UsageError, match="is not a trace"):
         (tmp_path / "bad.json").write_text(json.dumps(_trace(clock="wall")), encoding="utf-8")
         replay.load(tmp_path / "bad.json")
+
+
+def test_an_event_compares_by_the_digest_of_its_whole_data() -> None:
+    # What a trace shows of a list of 300: the same for two that differ at item 280.
+    shown = {"ids": [0, 1, "... (298 more)"]}
+    recorded = [{"sequence": 1, "kind": "spawned", "data": shown, "digest": "a" * 64}]
+    same = [{"sequence": 9, "kind": "spawned", "data": shown, "digest": "a" * 64}]
+    other = [{"sequence": 9, "kind": "spawned", "data": shown, "digest": "b" * 64}]
+    assert replay.compare_events(recorded, same) is None
+    found = replay.compare_events(recorded, other)
+    assert found is not None and (found["index"], found["reason"]) == (0, "differs")
+    # A trace recorded before events had a digest compares what it has.
+    old = [{"sequence": 1, "kind": "spawned", "data": shown}]
+    assert replay.compare_events(old, other) is None
+    assert schema.problems(_trace(events=recorded), "trace") == []
+    cut = [{"sequence": 1, "kind": "spawned", "data": shown, "digest": "a" * 8}]
+    assert schema.problems(_trace(events=cut), "trace") != []
+
+
+def test_a_trace_whose_state_changed_after_its_last_step_is_not_played() -> None:
+    trace = _trace(changed_after_last_step=True)
+    assert schema.problems(trace, "trace") == []
+    assert "changed after the last recorded step" in replay.refusal(trace, GAME, CAPABILITIES)
+    assert replay.refusal(_trace(changed_after_last_step=False), GAME, CAPABILITIES) == ""
+
+
+def test_an_input_sent_after_the_last_step_is_no_part_of_the_schedule() -> None:
+    press = {"tick": 5, "action": "interact", "pressed": True, "strength": 1.0}
+    release = {"tick": 6, "action": "interact", "pressed": False, "strength": 0.0}
+    trace = _trace(inputs=[press, release])
+    # Five steps were recorded: scheduled, the release would wait for a sixth.
+    schedule = replay.schedule_of(trace)
+    assert schedule["events"] == [press]
+    assert max(schedule["checkpoints"]) == 5
+    assert replay.inputs_after_end(trace) == [release]
+    assert replay.inputs_after_end(_trace()) == []
+
+
+class _Replayed:
+    """The running game as replay.run meets it: its schedule passes and reads
+    `checkpoints`, and its event buffer holds `events` (`gap`: the oldest are gone)."""
+
+    def __init__(self, checkpoints: list[dict], events: list[dict], gap: bool = False) -> None:
+        self.checkpoints, self.events, self.gap = checkpoints, events, gap
+        self.sent: list[tuple[str, dict]] = []
+
+    def send(self, _root: Path, action: str, args: dict | None = None, **_how: object) -> dict:
+        asked = args or {}
+        self.sent.append((action, asked))
+        data: dict = {}
+        if action == "ping":
+            data = GAME
+        elif action == "capabilities":
+            data = CAPABILITIES
+        elif action == "events":
+            rows = [row for row in self.events if row["sequence"] > asked["after"]]
+            data = {"events": rows[: asked["limit"]], "gap": self.gap, "dropped": int(self.gap)}
+        return {"success": True, "message": action, "data": data}
+
+    def schedule(self, _root: Path, schedule: dict, _timeout: float) -> dict:
+        ended = {
+            "status": "passed",
+            "completed_ticks": max(schedule["checkpoints"]),
+            "checkpoints": self.checkpoints,
+        }
+        return {"success": True, "message": "completed", "data": ended}
+
+
+def _event(sequence: int, kind: str) -> dict:
+    return {"sequence": sequence, "kind": kind, "data": None}
+
+
+def _traced_events(events: list[dict], **overrides: object) -> tuple[dict, list[dict]]:
+    """A trace of five steps that recorded `events` (numbered 5 and up), and the
+    checkpoints of a replay that agrees with it: it began at event cursor 40 and its
+    last step ended at 42."""
+    trace = _trace(events=events, **overrides)
+    trace["checkpoints"].append({"tick": 5, "snapshot": _snapshot("d", {"lit": 2})})
+    trace["checkpoints"][0]["snapshot"]["event_cursor"] = 4
+    trace["checkpoints"][-1]["snapshot"]["event_cursor"] = 6
+    replayed = json.loads(json.dumps(trace["checkpoints"]))
+    replayed[0]["snapshot"]["event_cursor"] = 40
+    replayed[-1]["snapshot"]["event_cursor"] = 42
+    return trace, replayed
+
+
+def _replay(folder: Path, monkeypatch, trace: dict, game: _Replayed) -> replay.Result:
+    """replay.run on `trace` against `game`."""
+    monkeypatch.setattr(replay.devtools, "send_command", game.send)
+    monkeypatch.setattr(replay.devtools, "run_schedule", game.schedule)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "walk.json").write_text(json.dumps(trace), encoding="utf-8")
+    return replay.run(folder, folder / "walk.json", 5.0, folder / "bundles")
+
+
+def test_an_event_emitted_after_the_last_step_stands_in_for_none_that_was_missing(
+    tmp_path: Path, monkeypatch
+) -> None:
+    trace, checkpoints = _traced_events([_event(5, "lamp_lit"), _event(6, "all_lit")])
+    whole = [_event(41, "lamp_lit"), _event(42, "all_lit")]
+    matched = _replay(tmp_path / "whole", monkeypatch, trace, _Replayed(checkpoints, whole))
+    assert (matched.status, matched.bundle) == (replay.MATCH, "")
+    # The second event came only once the schedule had ended: the game went on by itself.
+    late = [_event(41, "lamp_lit"), _event(43, "all_lit")]
+    found = _replay(tmp_path / "late", monkeypatch, trace, _Replayed(checkpoints, late))
+    assert found.status == replay.EVENTS_DIVERGED
+    assert found.first_divergence is not None
+    assert (found.first_divergence["index"], found.first_divergence["reason"]) == (1, "missing")
+    # The recording is held to the same span: what it emitted after its last checkpoint
+    # is not asked of the replay.
+    trace["events"].append(_event(7, "after_the_end"))
+    again = _replay(tmp_path / "again", monkeypatch, trace, _Replayed(checkpoints, whole))
+    assert again.status == replay.MATCH
+
+
+def test_a_replay_whose_first_events_are_gone_is_no_match(tmp_path: Path, monkeypatch) -> None:
+    trace, checkpoints = _traced_events([_event(5, "tick"), _event(6, "tick")])
+    kept = [_event(41, "tick"), _event(42, "tick")]
+    found = _replay(tmp_path, monkeypatch, trace, _Replayed(checkpoints, kept, gap=True))
+    assert found.status == replay.EVENTS_LOST
+    assert "the events could not be compared" in found.message
+    assert Path(found.bundle).is_dir()
+
+
+def test_inputs_after_the_last_step_are_sent_once_the_schedule_passed(
+    tmp_path: Path, monkeypatch
+) -> None:
+    press = {"tick": 5, "action": "interact", "pressed": True, "strength": 1.0}
+    release = {"tick": 6, "action": "interact", "pressed": False, "strength": 0.0}
+    trace, checkpoints = _traced_events([], inputs=[press, release])
+    game = _Replayed(checkpoints, [])
+    found = _replay(tmp_path, monkeypatch, trace, game)
+    assert found.status == replay.MATCH
+    assert found.schedule["events"] == [press]
+    # As the recording left the game: the key it released at its end is not held.
+    assert game.sent[-1] == ("input_release", {"action": "interact", "strength": 0.0})
+    assert [action for action, _args in game.sent].count("input_release") == 1
+
+
+def test_two_failed_replays_of_one_trace_each_keep_their_bundle(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(replay.runner, "utc_now", lambda: "2026-01-02T03:04:05.678Z")
+    trace, checkpoints = _traced_events([_event(5, "lamp_lit")])
+    first = _replay(tmp_path, monkeypatch, trace, _Replayed(checkpoints, []))
+    second = _replay(tmp_path, monkeypatch, trace, _Replayed(checkpoints, []))
+    assert first.status == second.status == replay.EVENTS_DIVERGED
+    assert first.bundle != second.bundle
+    for bundle in (first.bundle, second.bundle):
+        assert Path(bundle).name.startswith("20260102T030405_")
+        assert Path(bundle).name.endswith("_walk")
+        assert (Path(bundle) / "bundle.json").is_file()
 
 
 # ------------------------------------------------------------------------ verify

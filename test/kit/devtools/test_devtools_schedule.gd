@@ -42,6 +42,8 @@ var _session: String = "gdunit_schedule_%d" % OS.get_process_id()
 var _dev_tools: DevToolsScript = null
 var _probe: Probe = null
 var _probe_path: String = ""
+## How often the fixture command `_slow` ran.
+var _slow_calls: int = 0
 
 
 func before_test() -> void:
@@ -289,6 +291,105 @@ func test_status_of_an_unknown_schedule_is_an_error() -> void:
 	)
 	assert_bool(reply["success"]).is_false()
 	assert_str(str(reply["message"])).is_equal("Unknown schedule: 'nope'")
+
+
+## A fixture that takes its time (a game's own reset may await) leaves a gap between the
+## check and the start: a second schedule that slipped in would have its board reset by the
+## rest of the first one's fixture.
+func test_a_schedule_that_runs_its_fixture_holds_its_place() -> void:
+	_dev_tools.start(_session)
+	_dev_tools.register_handler("gdunit_slow", _slow)
+	_slow_calls = 0
+	await get_tree().process_frame
+	var slow: Dictionary = {"action": "gdunit_slow"}
+	var replies: Array[Dictionary] = []
+	_send("input_schedule", {"fixture": [slow, slow], "checkpoints": [1]}, replies)
+	var second: Dictionary = await _dev_tools.execute("input_schedule", {"checkpoints": [1]})
+	assert_bool(second["success"]).is_false()
+	assert_str(str(second["message"])).contains("is starting: one at a time")
+	await _frames(10)
+	assert_int(replies.size()).is_equal(1)
+	assert_bool(replies[0]["success"]).is_true()
+	assert_int(_slow_calls).is_equal(2)
+
+
+## Stopping releases every action and ends the count of steps: a schedule that began after
+## it would press an action nothing is left to release.
+func test_a_schedule_still_starting_when_devtools_stops_sends_nothing() -> void:
+	_dev_tools.start(_session)
+	_dev_tools.register_handler("gdunit_slow", _slow)
+	await get_tree().process_frame
+	var replies: Array[Dictionary] = []
+	var args: Dictionary = {
+		"fixture": [{"action": "gdunit_slow"}], "events": [_event(1, true), _event(100000, false)]
+	}
+	_send("input_schedule", args, replies)
+	_dev_tools.stop()
+	await _frames(6)
+	assert_int(replies.size()).is_equal(1)
+	assert_bool(replies[0]["success"]).is_false()
+	assert_str(str(replies[0]["message"])).is_equal(
+		"The schedule was cancelled before it began: DevTools stopped"
+	)
+	assert_bool(Input.is_action_pressed(ACTION)).is_false()
+
+
+func test_cancel_also_ends_a_schedule_that_is_still_setting_up() -> void:
+	_dev_tools.start(_session)
+	_dev_tools.register_handler("gdunit_slow", _slow)
+	await get_tree().process_frame
+	var replies: Array[Dictionary] = []
+	var args: Dictionary = {"fixture": [{"action": "gdunit_slow"}], "events": [_event(1, true)]}
+	_send("input_schedule", args, replies)
+	var cancelled: Dictionary = await _dev_tools.execute("input_schedule_cancel")
+	assert_bool(cancelled["success"]).is_true()
+	await _frames(6)
+	assert_int(replies.size()).is_equal(1)
+	assert_bool(replies[0]["success"]).is_false()
+	assert_str(str(replies[0]["message"])).is_equal(
+		"The schedule was cancelled before it began: asked by a client"
+	)
+	assert_bool(Input.is_action_pressed(ACTION)).is_false()
+	# Nothing is left holding the place of a schedule.
+	var next: Dictionary = await _dev_tools.execute("input_schedule", {})
+	assert_bool(next["success"]).is_true()
+
+
+## A clock that is gone is not one that stands still: no waiting will bring it back.
+func test_a_schedule_on_the_games_clock_fails_when_that_clock_is_removed() -> void:
+	_dev_tools.start(_session)
+	_dev_tools.register_clock(_probe.game_clock)
+	var started: Dictionary = await _dev_tools.execute(
+		"input_schedule", {"clock": "game_tick", "checkpoints": [100000], "block_ticks": 3}
+	)
+	assert_bool(started["success"]).is_true()
+	var schedule_id: String = started["data"]["schedule_id"]
+	await get_tree().physics_frame
+	await get_tree().physics_frame
+	_dev_tools.unregister_clock(_probe.game_clock)
+	var status: Dictionary = await _finished(schedule_id)
+	assert_str(str(status["status"])).is_equal("failed")
+	assert_str(str(status["message"])).contains("the game's clock was removed")
+	assert_int(status["completed_ticks"]).is_greater_equal(0)
+	assert_bool(status["blocked"]).is_false()
+
+
+## Lets `count` process frames pass.
+func _frames(count: int) -> void:
+	for _frame: int in range(count):
+		await get_tree().process_frame
+
+
+## A fixture command that takes a few frames, as a game's own `reset` may.
+func _slow(_args: Dictionary) -> Dictionary:
+	_slow_calls += 1
+	await _frames(3)
+	return {"success": true, "message": "slow", "data": null}
+
+
+## Sends a command without waiting for it: its reply is in `replies` once it ended.
+func _send(action: String, args: Dictionary, replies: Array[Dictionary]) -> void:
+	replies.append(await _dev_tools.execute(action, args))
 
 
 ## Starts a schedule and returns its status once it ended.

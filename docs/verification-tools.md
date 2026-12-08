@@ -212,6 +212,11 @@ read and where the input for the next step is sent.
   step k.
 - Exact for code that reads input in `_physics_process` or `_input`. Code that polls in
   `_process` sees a press only if it is still held when the next frame is processed.
+- DevTools marks the edge from a node with the highest `process_physics_priority` there is
+  (2147483647), and the engine runs nodes of one priority in tree order. A node of the game
+  with that same priority runs after the edge: a schedule or a recording does not begin while
+  the tree holds one, and names it. One that gets the priority later is not seen: do not
+  use it.
 
 ## Tick schedules and traces
 
@@ -239,6 +244,11 @@ and `end` with every clock, `completed_ticks`, `blocked` and `blocked_reason`, e
   fails and says which, never a snapshot of the wrong step under the right name, nor an
   input sent after its step.
 - Any end but `passed` releases every held action. So does `input cancel`.
+- One schedule at a time, and it holds its place while its fixture runs. A fixture with a
+  step that may not run runs none of its steps. A schedule cancelled while its fixture runs
+  does not begin.
+- A schedule on `game_tick` fails when the game takes that clock away
+  (`DevTools.unregister_clock`, or the node that had it is gone): `failed`, not `blocked`.
 
 A snapshot: `schema_version`, `clocks`, `paused`, `event_cursor`, `environment`, `state`,
 `nodes`, `digest`. `state` is what the game registered with `DevTools.register_snapshot`: its
@@ -251,24 +261,36 @@ it end, then run the fixture. Tick 0 is the fixture's state; tick 1 is the next 
 
 A trace (`tools/verification/schemas/trace.schema.json`): `clock`, `fixture`, `capture`,
 `every`, `engine`, `project`, `begin`, `end`, `ticks`, `inputs[]` (`tick`, `action`,
-`pressed`, `strength`, `mid_step`?), `checkpoints[]`, `events[]`, `events_complete` (false
-when the recording had more game events than a trace keeps), `truncated`,
-`mid_step_inputs`, `addon_sha256`.
+`pressed`, `strength`, `mid_step`?), `checkpoints[]`, `events[]` (`sequence`, `kind`, `data`,
+`digest`, `clocks`), `events_complete` (false when the recording had more game events than a
+trace keeps), `truncated`, `changed_after_last_step`, `mid_step_inputs`, `addon_sha256`.
+
+- A recording does not begin while DevTools holds an action down: a replay begins with
+  nothing held. `input clear` first.
+- An input sent after the last recorded step has a `tick` past `ticks`: no step of the trace
+  saw it. A replay sends it once its schedule passed, and waits for no step the recording did
+  not have.
+- `changed_after_last_step` is true when the state at `trace-stop` is not that of the last
+  checkpoint although no step ended in between: the clock stood still, and no checkpoint
+  holds how the run ended.
+- `trace-stop` fails, and saves no trace, when a checkpoint could not be read (a captured
+  node is gone) or the game took away the `game_tick` clock the recording counted on.
+- An event's `data` shows a long list cut, as a snapshot does; its `digest` is of all of it.
 
 ### What a replay promises
 
 | For | Promise |
 |---|---|
 | Rules state: integers, ids, counts, what the game puts in its snapshot | The same inputs on the same steps give the same digest at every checkpoint, on the same engine build. Otherwise the replay names the first step that differs and the paths that differ, or says that the difference lies past where a snapshot cuts a list |
-| Game events | The recorded events come again, in order, with the same data |
+| Game events | The recorded events come again, in order, with the same data: compared by `digest`, so also past where `data` is shown cut. Those of the steps count, from the first checkpoint to the last on both sides: what the game emits after the schedule ended stands in for nothing. `events_lost`, exit 3, when the game let go of the replay's first events before they were read (it keeps the newest 1024) |
 | Bodies the physics engine moves | Nothing across engine builds, settings or platforms. A fixed step and a seed do not make physics bitwise equal. Keep positions out of the snapshot and assert them with a range in a sequence |
 | Randomness | Only what the snapshot holds. A game that restores a run in the middle keeps its generator's state there, not the first seed, and keeps gameplay and cosmetic generators apart |
-| Another schema version, engine build or project; a clock the game lacks; a cut-short recording | `unsupported`, exit 3. Not tried, never reread as something else |
+| Another schema version, engine build or project; a clock the game lacks; a cut-short recording; one with `changed_after_last_step` | `unsupported`, exit 3. Not tried, never reread as something else |
 | An input recorded in the middle of a step | A note: nodes that ran later in that step saw it held a step early, which a replay cannot repeat. A client's input never is: the mailbox is read between frames |
 
-A replay that does not match leaves a failure bundle under `artifacts/verify/bundles/`: the
-trace, the schedule sent, the outcome, the first divergence with both snapshots, the end of
-the DevTools log, and a screenshot or the reason there is none.
+A replay that does not match leaves a failure bundle under `artifacts/verify/bundles/`, each
+in a folder of its own: the trace, the schedule sent, the outcome, the first divergence with
+both snapshots, the end of the DevTools log, and a screenshot or the reason there is none.
 
 ## Environment variables
 

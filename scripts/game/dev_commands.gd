@@ -51,13 +51,20 @@ func _on_board_command(_args: Dictionary) -> Dictionary:
 
 
 ## The rules state: everything a replay must find again. A lamp's id is its cell, which
-## never changes; the slide and the pulse are looks, and stay out.
+## never changes; the size says which moves the edge blocks; the slide and the pulse are
+## looks, and stay out.
 func _snapshot() -> Dictionary:
 	var board: Board = _game.board
 	var lamps: Dictionary[String, bool] = {}
 	for cell: Vector2i in board.lamp_cells():
 		lamps["%d,%d" % [cell.x, cell.y]] = board.is_lit(cell)
-	return {"player": board.player, "moves": board.moves, "lamps": lamps, "paused": _game.paused}
+	return {
+		"size": board.size,
+		"player": board.player,
+		"moves": board.moves,
+		"lamps": lamps,
+		"paused": _game.paused,
+	}
 
 
 ## Lets a test sequence start from a known state, however the game was left.

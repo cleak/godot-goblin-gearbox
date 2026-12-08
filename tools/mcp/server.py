@@ -354,7 +354,7 @@ def run_sequence(project: Path, arguments: dict) -> dict[str, Any]:
         return tool_result(started)
     try:
         result = devtools.wait_for_sequence_result(project, sequence_id, timeout + 15.0)
-    except (devtools.NoResponseError, RuntimeError):
+    except (devtools.NoResponseError, RuntimeError, devtools.UsageError):
         devtools.clear_inputs_after_sequence_failure(project)
         raise
     if not result.get("success"):

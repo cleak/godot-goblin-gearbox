@@ -382,6 +382,25 @@ func test_recording_commands_refuse_what_they_cannot_do() -> void:
 	assert_str(str(second["message"])).is_equal("A recording is running: trace_stop ends it")
 
 
+## An event's data is shown cut, like a snapshot's lists; its digest is of all of it.
+func test_the_digest_of_an_event_tells_long_data_apart_past_where_it_is_cut() -> void:
+	_dev_tools.start(_session)
+	var ids: Array = range(300)
+	_dev_tools.trace_event("spawned", {"ids": ids})
+	ids[280] = -1
+	_dev_tools.trace_event("spawned", {"ids": ids})
+	ids[280] = 280
+	_dev_tools.trace_event("spawned", {"ids": ids})
+	var rows: Array = (await _dev_tools.execute("events"))["data"]["events"]
+	var first: Dictionary = rows[0]
+	var other: Dictionary = rows[1]
+	var again: Dictionary = rows[2]
+	assert_that(other["data"]).is_equal(first["data"])
+	assert_str(str(first.get("digest", ""))).has_length(64)
+	assert_str(str(other.get("digest", ""))).is_not_equal(str(first.get("digest", "")))
+	assert_str(str(again.get("digest", ""))).is_equal(str(first.get("digest", "")))
+
+
 func _clocks() -> Dictionary:
 	var reply: Dictionary = await _dev_tools.execute("snapshot")
 	return reply["data"]["clocks"]
