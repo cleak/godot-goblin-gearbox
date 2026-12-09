@@ -484,9 +484,11 @@ def test_git_init_acts_on_the_new_folder_whatever_repository_the_shell_names(
         pytest.skip("the temp folder is inside a git repository")
     other = tmp_path / "another repository"
     other.mkdir()
+    # The shell these tests run from may name a repository itself: not for the setup.
+    plain = {name: value for name, value in clean_env().items() if not name.startswith("GIT_")}
     made = subprocess.run(
         [git, "-c", "init.defaultBranch=work", "init", "--quiet", str(other)],
-        env=clean_env(),
+        env=plain,
         capture_output=True,
         text=True,
         timeout=120,
@@ -495,7 +497,7 @@ def test_git_init_acts_on_the_new_folder_whatever_repository_the_shell_names(
     assert made.returncode == 0, made.stderr
     head = _read(other / ".git" / "HEAD")
     new = tmp_path / "mine"
-    named = clean_env() | {"GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other)}
+    named = plain | {"GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other)}
     out = _made(kit, new, env=named)
     assert "git            git init, branch main; no commit" in out
     assert _read(new / ".git" / "HEAD").strip() == "ref: refs/heads/main"
