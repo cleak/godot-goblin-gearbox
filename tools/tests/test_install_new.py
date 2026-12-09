@@ -472,6 +472,36 @@ def test_a_new_project_is_a_git_repository_on_main_with_no_commit(
     assert "of a git repository" not in out
 
 
+def test_git_init_acts_on_the_new_folder_whatever_repository_the_shell_names(
+    kit: Path, tmp_path: Path
+) -> None:
+    """A shell with GIT_DIR set has every git command act on that repository, -C or not:
+    the new project would get none, and the other one's HEAD would be moved."""
+    git = shutil.which("git")
+    if git is None:
+        pytest.skip("needs git on PATH")
+    if _repository_above(tmp_path) is not None:
+        pytest.skip("the temp folder is inside a git repository")
+    other = tmp_path / "another repository"
+    other.mkdir()
+    made = subprocess.run(
+        [git, "-c", "init.defaultBranch=work", "init", "--quiet", str(other)],
+        env=clean_env(),
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert made.returncode == 0, made.stderr
+    head = _read(other / ".git" / "HEAD")
+    new = tmp_path / "mine"
+    named = clean_env() | {"GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other)}
+    out = _made(kit, new, env=named)
+    assert "git            git init, branch main; no commit" in out
+    assert _read(new / ".git" / "HEAD").strip() == "ref: refs/heads/main"
+    assert _read(other / ".git" / "HEAD") == head, "the shell's own repository was touched"
+
+
 def test_a_new_project_inside_a_repository_gets_none_of_its_own(kit: Path, tmp_path: Path) -> None:
     repository = tmp_path / "repository"
     (repository / ".git").mkdir(parents=True)

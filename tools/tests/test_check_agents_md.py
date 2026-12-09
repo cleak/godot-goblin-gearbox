@@ -331,6 +331,18 @@ def test_only_paths_are_left_out_under_an_undecided_heading(project: Path) -> No
     assert run(project, CLEAN + SAMPLE.replace("(undecided)", "(Undecided)"))[0] == 1
 
 
+def test_a_marked_section_inside_a_marked_section_does_not_end_it(project: Path) -> None:
+    text = CLEAN + "## Layout (undecided)\n\n### Client (undecided)\n\n`src/client/`\n"
+    text += "\n### Server\n\n`src/server/`\n"
+    code, out, _err = run(project, text)
+    assert code == 0 and "2 missing path(s) under (undecided) headings left out" in out
+    # The outer section still ends at the next heading of its own level.
+    after = text + "\n## Architecture (default)\n\nRules: `src/sim/`.\n"
+    assert findings(project, after) == [
+        f"AGENTS.md:{len(after.splitlines())}: `src/sim/` does not exist in the project"
+    ]
+
+
 def test_the_mark_of_an_older_kit_means_the_same(project: Path) -> None:
     """A game made from a kit before 0.3 has its blanks marked (sample)."""
     old = SAMPLE.replace("(undecided)", "(sample)")

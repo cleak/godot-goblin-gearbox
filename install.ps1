@@ -8,7 +8,7 @@ Run it from a clone of the kit. For a new game, naming a folder that is not ther
 
     pwsh ./install.ps1 -New path/to/new-game -DryRun
     pwsh ./install.ps1 -New path/to/new-game
-    pwsh ./install.ps1 -New path/to/new-game -Title "My Game"
+    pwsh ./install.ps1 -New path/to/new-game -Title "<Title>"
 
 For a game you have, pointing at its folder, and later to bring its kit up to date:
 
@@ -804,6 +804,35 @@ function Initialize-Repository {
     # "git init" in the new project, on branch main, with no commit: a commit needs a name
     # and an address, which may not be set. Returns "" or what git said went wrong.
     $ErrorActionPreference = "Continue"   # what git writes to stderr is no error of this script
+    # A shell that names a repository in its environment (GIT_DIR and its kin) would have
+    # both commands act on that one, -C or not. They are taken out for these two calls
+    # and put back after.
+    $named = @{}
+    foreach ($variable in $gitPlaceVariables) {
+        $value = [System.Environment]::GetEnvironmentVariable($variable)
+        if ($null -ne $value) {
+            $named[$variable] = $value
+            # Removed, not set to nothing: git takes an empty GIT_DIR for a path.
+            Remove-Item -LiteralPath "Env:$variable"
+        }
+    }
+    try {
+        return Invoke-RepositorySteps
+    } finally {
+        foreach ($variable in $named.Keys) {
+            Set-Item -LiteralPath "Env:$variable" -Value $named[$variable]
+        }
+    }
+}
+
+# The variables through which a caller's environment says which repository git acts on.
+$gitPlaceVariables = @(
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+    "GIT_NAMESPACE", "GIT_CEILING_DIRECTORIES"
+)
+
+function Invoke-RepositorySteps {
+    $ErrorActionPreference = "Continue"
     # init.defaultBranch is read by git 2.28 and newer; an older one is told by the
     # second command, which a newer one takes as said twice.
     $steps = [ordered]@{

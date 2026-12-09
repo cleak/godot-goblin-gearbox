@@ -986,6 +986,35 @@ def test_source_outside_the_authored_set_widens_and_included_source_does_not(
     assert mine.widened_by == "" and mine.suites == {"res://test/unit/test_tool.gd": 1}
 
 
+def test_a_file_that_decides_what_godot_scans_runs_every_suite(tmp_path: Path) -> None:
+    """Delete scripts/old/a.gd and put a .gdignore beside where it was: by the new marker
+    the deleted script is no source, its class is not looked up, and the suite that
+    still names it would not be selected. Such a change runs everything."""
+    _project(
+        tmp_path,
+        {
+            "scripts/old/.gdignore": "",
+            "test/unit/test_a.gd": SUITE + "var a := A.new()\n",
+            "tools/fixtures/.gdignore": "",
+            "tools/fixtures/game/project.godot": "[application]\n",
+            "tools/fixtures/game/held/.gdignore": "",
+            "nested/project.godot": "[application]\n",
+        },
+    )
+    both = ["scripts/old/.gdignore", "scripts/old/a.gd"]
+    assert select_suites.select(tmp_path, both).widened_by == "scripts/old/.gdignore"
+    # Also one that is gone again, and the settings of a project inside this one.
+    for marker in ("scripts/new/.gdignore", "nested/project.godot", "tools/fixtures/.gdignore"):
+        assert select_suites.select(tmp_path, [marker]).widened_by == marker
+    # Inside a place Godot skips anyway, or a tool's dot-folder, it moves nothing.
+    for marker in (
+        "tools/fixtures/game/project.godot",
+        "tools/fixtures/game/held/.gdignore",
+        ".godot/.gdignore",
+    ):
+        assert select_suites.select(tmp_path, [marker]).widened_by == "", marker
+
+
 def test_a_change_in_a_folder_godot_does_not_scan_selects_and_widens_nothing(
     tmp_path: Path,
 ) -> None:

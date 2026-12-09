@@ -58,6 +58,8 @@ pytestmark = [pytest.mark.real_godot, NEEDS_PWSH, NEEDS_UV]
 
 def _git(root: Path, *args: str) -> None:
     identity = ["-c", "user.name=Kit Test", "-c", "user.email=kit@example.invalid"]
+    # A developer who signs commits may have no key at hand here.
+    identity += ["-c", "commit.gpgsign=false"]
     done = subprocess.run(
         ["git", *identity, *args], cwd=root, capture_output=True, text=True, check=False
     )

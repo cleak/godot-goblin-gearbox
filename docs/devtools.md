@@ -172,8 +172,8 @@ brackets:
     {"type": "call", "action": "<your reset command>"},
     {"type": "tap", "action": "<action>"},
     {"type": "hold", "action": "<action>", "seconds": 1.0,
-     "until": {"node": ".", "property": "<property>", "ge": 3}},
-    {"type": "assert", "node": ".", "property": "<property>", "equals": 1},
+     "until": {"node": ".", "property": "<a count>", "ge": 3}},
+    {"type": "assert", "node": ".", "property": "<another property>", "equals": 1},
     {"type": "wait", "seconds": 2.0,
      "until": {"node": "<Hud>/<Label>", "property": "text", "equals": "<the text it shows>"}},
     {"type": "screenshot", "filename": "<feature>_<state>.png"}

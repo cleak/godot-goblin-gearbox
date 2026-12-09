@@ -381,7 +381,9 @@ def findings_of(
             level = len(heading.group(1))
             if sample_level and level <= sample_level:
                 sample_level = 0
-            if any(mark in heading.group(2) for mark in UNDECIDED_MARKS):
+            # Entered only from outside one: a marked heading inside a marked section
+            # is part of it, and must not end it at the next heading of its own level.
+            if not sample_level and any(mark in heading.group(2) for mark in UNDECIDED_MARKS):
                 sample_level = level
         problems: list[str] = []
         if fenced:
