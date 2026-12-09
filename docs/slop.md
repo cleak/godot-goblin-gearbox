@@ -7,14 +7,14 @@ any game. Motion and assets in full: [feel.md](feel.md) (Limits) and [assets.md]
 ## The rule
 
 Everything that moves, flashes, glows, takes a colour or says something answers one of three:
-- an event (or the player's input): the lamp lit, the move blocked;
+- an event (or the player's input): the door opened, the move blocked;
 - a state the player must notice now: low health, time running out, whose turn it is;
 - a choice written down for this game (its fiction or reference), or the owner's words. A
   choice the agent made and did not write down does not count.
 
 Name the answer; with none, cut it: `It looked too plain without it` is none. Dull is fixed
 by a decision, a rule or what only this game has, not decoration ([critique.md](critique.md)).
-In a `(sample)` project ask the owner for names, look and copy; with no answer, take the
+In an `(undecided)` project ask the owner for names, look and copy; with no answer, take the
 smallest reading and report it.
 
 ## Motion and sound
@@ -29,20 +29,20 @@ smallest reading and report it.
 
 | Smell | Fix | Bad | Good |
 |---|---|---|---|
-| A fake status badge; a developer readout | Show only a state the game has. A seed stays only when the owner made seeded runs a feature | `ONLINE` in a single-player game, `FPS 60` | `Lamps 2 / 3` |
+| A fake status badge; a developer readout | Show only a state the game has. A seed stays only when the owner made seeded runs a feature | `ONLINE` in a single-player game, `FPS 60` | `Keys 2 / 3` |
 | An eyebrow | The heading as a plain word | `// STATUS`, `01 - SETTINGS`, `SYS://` | `Settings` |
 | Cards: a rounded, bordered, shadowed StyleBoxFlat on every panel, panels nested, a grid of equal tiles | One frame where a group needs one; the main choice largest | `Panel` in `PanelContainer` in `Panel` | one framed group |
-| A setting that does nothing; a title screen that could open any game | Ship only settings that change the game; show this game's place, pieces or rule | `Difficulty` with no effect, `logo over a gradient` | `the grid, one lamp lit` |
+| A setting that does nothing; a title screen that could open any game | Ship only settings that change the game; show this game's place, pieces or rule | `Difficulty` with no effect, `logo over a gradient` | `the kitchen, one order up` |
 | A tooltip that repeats its label; a disabled button that holds an instruction | The tooltip adds what the label lacks; the reason it is disabled sits beside it | `Save: Saves the game` | `Save: overwrites slot 2` |
 
 ## Look
 
 | Smell | Fix | Bad | Good |
 |---|---|---|---|
-| A template palette: Tailwind indigo and violet, Flat UI, flatuicolors.com, Material, Bootstrap, synthwave | Colours from this game's reference, each a named constant with its role. A template colour nudged a few steps is still one: the critic checks it | `Color("6366f1")` | `const LAMP_LIT := Color(...)` |
-| No roles; the engine's default theme and font | One accent, for what the player can act on now or must notice. A menu's focus mark hides, or drops to a non-accent colour where the player keeps a place in it (a hand during the other side's turn), while the menu takes no pick at all (a reveal before its settle: [feel.md](feel.md#limits)). A theme and font chosen for this game | `accent on every border`, `focus ring while the menu takes no pick` | `accent on the next lamp`, `ring shown once a press will pick` |
-| Gradient or aurora backgrounds, blur-behind (glass) panels, `TIME`-driven shimmer on static UI, particles on a HUD or menu layer | A flat colour or the game's own art behind still UI; particles answer an event | `GradientTexture2D` behind a menu | `the board, dimmed` |
-| The post stack: bloom, vignette, aberration, grain, CRT | Each with a reason and a player scale; two at most without the owner's yes | `glow, vignette, grain` everywhere | `glow on lit lamps, scaled` |
+| A template palette: Tailwind indigo and violet, Flat UI, flatuicolors.com, Material, Bootstrap, synthwave | Colours from this game's reference, each a named constant with its role. A template colour nudged a few steps is still one: the critic checks it | `Color("6366f1")` | `const HULL_RUST := Color(...)` |
+| No roles; the engine's default theme and font | One accent, for what the player can act on now or must notice. A menu's focus mark hides, or drops to a non-accent colour where the player keeps a place in it (a hand during the other side's turn), while the menu takes no pick at all (a reveal before its settle: [feel.md](feel.md#limits)). A theme and font chosen for this game | `accent on every border`, `focus ring while the menu takes no pick` | `accent on the card you can play`, `ring shown once a press will pick` |
+| Gradient or aurora backgrounds, blur-behind (glass) panels, `TIME`-driven shimmer on static UI, particles on a HUD or menu layer | A flat colour or the game's own art behind still UI; particles answer an event | `GradientTexture2D` behind a menu | `the level, dimmed` |
+| The post stack: bloom, vignette, aberration, grain, CRT | Each with a reason and a player scale; two at most without the owner's yes | `glow, vignette, grain` everywhere | `glow on live wires, scaled` |
 | The stock indie look: cosy pastel on cream with a serif, neon synthwave, CRT with a pixel font | A reason that names the fiction, or a look taken from this game's reference | `CRT because retro` | `CRT: the game is a ship's console` |
 
 Swapping one stock look for the next likeliest (oatmeal and terracotta, muted earth, editorial
@@ -52,8 +52,8 @@ serif, pixel font) is the same smell.
 
 | Smell | Fix | Bad | Good |
 |---|---|---|---|
-| Marketing and lore phrases; formulas (`not just X, it's Y`, slogan fragments in a row); praise inflation | Name what the player does here, once; mark only the exceptional, in the game's voice | `Adventure awaits!`, `Amazing!` after every move | `Light all three lamps`, `Lit in 9 moves` |
-| Leaks: file paths, kit and tool names; identifiers as labels; filler and default text | The player's task, not how the game was built; the bound key; the final words | `Saved to user://save.cfg`, `move_left`, `Label`, `[Insert name]` | `Saved`, `Left (A)`, `Lamps lit` |
+| Marketing and lore phrases; formulas (`not just X, it's Y`, slogan fragments in a row); praise inflation | Name what the player does here, once; mark only the exceptional, in the game's voice | `Adventure awaits!`, `Amazing!` after every move | `Deliver all three parcels`, `Delivered in 9 moves` |
+| Leaks: file paths, kit and tool names; identifiers as labels; filler and default text | The player's task, not how the game was built; the bound key; the final words | `Saved to user://save.cfg`, `move_left`, `Label`, `[Insert name]` | `Saved`, `Left (A)`, `Parcels left` |
 | Emoji as icons: fonts often lack the glyph and show a box | A texture in the game's style, or a word | U+2728 on the win label | `a drawn spark` |
 | Greetings for labels, stock fantasy names, BBCode effects on whole paragraphs | Headings are nouns, buttons verbs; names from the owner or the fiction | `Welcome, adventurer!`, `Eldoria` | `Options`, `[wave]` on one word |
 | One quantity in two notations; a glyph that draws smaller than the numbers beside it (a one-glyph fraction such as U+00BD) | One notation for each quantity on every screen, at the size of its neighbours | `1:30` on the HUD, `90 s` in the summary | `1:30` in both |

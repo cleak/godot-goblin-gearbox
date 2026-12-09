@@ -3,10 +3,24 @@
 - Windows and Linux, PowerShell 7, Godot 4.7, GDScript. macOS is written and was never run:
   a run of `docs/platforms.md`, "Check a Mac in ten minutes", is a welcome issue. Another
   engine version: open an issue first.
+- The root of this repository is the kit's workbench: a Godot project with the kit's tools
+  and addons, no main scene, no game script. `test/` holds only `test/kit/`. No game goes
+  there: an agent imitates what it finds, and a game in the kit would be the model for every
+  game made with it. A kit test fails on a game file at the root
+  (`tools/tests/test_no_game_at_root.py`). Reference games live on branches of their own:
+  `showcase-2d`, `showcase-3d`.
+- The game the kit's tests drive is a fixture, `tools/tests/fixtures/sample_game/`: light
+  three lamps on a grid. The `.gdignore` above it (`tools/tests/fixtures/.gdignore`) hides it
+  from Godot and from every gate run at the root, and `install.ps1` never installs it. A
+  test lays it over a copy of the kit in a temp folder: `sample_project()` in
+  `tools/tests/_sample_game.py`.
 - `pwsh ./tools/setup.ps1 -InstallGodot`, then `pwsh ./tools/check.ps1` green, with the kit's
-  own tests in place (`tools/tests/`, `test/kit/`). Green is its last line,
-  `check: PASSED: 15 passed, 0 failed, 1 skipped`, after about three and a half minutes:
-  1,298 pytest cases, 126 gdUnit4 cases.
+  own tests in place (`tools/tests/`, `test/kit/`). That is the kit's gate. Green is its
+  last line, `check: PASSED: ...`; nearly all of its minutes are `pytest`.
+- `uv run python tools/verify.py run --full` has nothing to judge at the root: no registry,
+  no scenario, no scene to start. Its end-to-end proof is a kit test,
+  `tools/tests/test_verify_sample_game.py`: it runs that command on the kit with the fixture
+  game laid over it, and needs a display.
 - CI runs it on Windows and Linux: a test for one system says so through `windows_only`,
   `posix_only` or `linux_only` (`tools/tests/_gate_fixtures.py`), and a branch for another
   system is tested with that system's name passed in.
@@ -33,5 +47,8 @@
 - Docs change with the code, and every command a page shows was run, or the page says it
   was not. No `# comment` after a command in a `sh` or `bash` block: a zsh somebody types
   into hands it over as arguments. Fewer words.
+- The pages of `docs/` are installed into every project, so they describe no game. An
+  example names the reader's own files with placeholders in angle brackets
+  (`<tests>/unit/test_<name>.gd`), or is a line or two that no single game runs through.
 - A bug report: the command, its output, `pwsh ./tools/doctor.ps1`, and
   `artifacts/check/<gate>.log` when a gate is involved.

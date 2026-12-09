@@ -30,10 +30,11 @@ from _gate_fixtures import (
 )
 from _legacy_console import LegacyConsole
 from _running_game import running_game, sample_game
+from _sample_game import SAMPLE_GAME
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEVTOOLS_PATH = PROJECT_ROOT / "tools" / "devtools.py"
-SMOKE_SEQUENCE = PROJECT_ROOT / "test" / "sequences" / "smoke.json"
+SMOKE_SEQUENCE = SAMPLE_GAME / "test" / "sequences" / "smoke.json"
 SPEC = importlib.util.spec_from_file_location("kit_devtools", DEVTOOLS_PATH)
 if SPEC is None or SPEC.loader is None:  # pragma: no cover - import machinery invariant
     raise RuntimeError(f"Unable to load {DEVTOOLS_PATH}")

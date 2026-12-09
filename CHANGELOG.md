@@ -2,6 +2,40 @@
 
 ## Unreleased
 
+The kit is installed into a project. It holds no game, and a project no longer starts as a
+copy of this repository.
+
+- **No game at the root.** The repository's root is the kit's own workbench project: no main
+  scene, no game script, and `test/` holds only `test/kit/`. The sample game left it:
+  reference content biases what an agent builds. The two showcases stay on their branches,
+  `showcase-2d` and `showcase-3d`.
+- **The kit's test game.** The lamp game is a fixture for the kit's own tests,
+  `tools/tests/fixtures/sample_game/`: hidden from Godot by a `.gdignore`, never installed.
+  `verify.py run --full` has nothing to judge at the root; a kit test runs it on the fixture
+  game, end to end.
+- **install.ps1 -New.** `pwsh ./install.ps1 -New <folder> [-Title "<Title>"] [-DryRun]` makes
+  an empty Godot 4.7 project (a minimal `project.godot`, an icon, no scene, no script) and
+  installs the kit into it: the strict type check on, the default layers in
+  `tools/ci/architecture_modules.json`, `git init` on `main` when git is found and the
+  folder is in no repository. Then `pwsh ./tools/setup.ps1 -InstallGodot`,
+  `pwsh ./tools/check.ps1`, the blanks of `AGENTS.md`, the first commit. `-Target <folder>`
+  installs into a project you have and updates the kit, as before.
+- **install.ps1 with no arguments** asks which of the two, then for the folder, and for a
+  title when the project is new. With input redirected it prints the two forms and exits 1.
+  The message for a folder with no `project.godot` names `-New`; it used to say to use the
+  kit itself as the template.
+- **AGENTS.md.** The project sections that described the sample game are blanks marked
+  `(undecided)`: while one remains the game is undecided, agents ask the owner before they
+  invent its design, and `tools/doctor.ps1` warns. A `(sample)` section in a project made
+  from an older kit is read the same way.
+- **Pages.** `README.md` presents the kit as something to install. The pages of `docs/`,
+  which go into every project, describe no game: an example uses placeholders in angle
+  brackets, or a line that no one game runs through. `docs/customizing-agents-md.md`
+  explains `(undecided)`; `docs/tools.md` has `-New`. `CONTRIBUTING.md` says how the kit
+  itself is developed.
+- **Upgrading.** A game that began as a copy of the repository (kit 0.2 or older) keeps its
+  path: once, the `install.ps1` of the kit version in its `VERSION`, then this one.
+
 Verification, profile B1: a change is done when its behaviour, its regressions and its
 evidence pass checks tied to the source tree they ran on. Godot 4.7.2, gdUnit4 6.2.2, as
 before; no new dependency. `docs/verification.md`, `docs/verification-tools.md`,
@@ -35,8 +69,8 @@ before; no new dependency. `docs/verification.md`, `docs/verification-tools.md`,
   `trace-start` and `trace-stop` (a recording `verify.py replay` plays again, naming the
   first step that differs). A game adds `DevTools.register_snapshot`, `register_clock` and
   `trace_event`. The same as MCP tools.
-- **The sample game** carries the pattern: `spec/`, a property test, mutants, a tick
-  schedule, and a snapshot of its board.
+- **The kit's test game** carries the pattern: a registry, a property test, mutants, a tick
+  schedule, and a snapshot of its rules state.
 - **AGENTS.md.** A `Verified workflow (default)` section, and `Done (default)` asks for the
   verifier's report. Both are the owner's to confirm, as every `(default)` section is.
 - **Slop.** `docs/slop.md`: everything that moves, glows, takes a colour or says something
@@ -69,16 +103,17 @@ before; no new dependency. `docs/verification.md`, `docs/verification-tools.md`,
   nothing; a fix that moves or resizes something is captured again.
   `docs/critique.md`: new critics each round, the report as the critic's final message, and
   the rate at which input that ignores the screen wins. `docs/devtools.md` and
-  `docs/gotchas.md`: a `quit` with no session, long sequences and `--timeout`, the one capture
-  in `smoke.json`, sequences that reach a target by meaning, one press acting on two scenes in
-  a test, the 20-method limit on a suite, and two PowerShell traps.
-- **Kit test.** `test/kit/devtools/test_devtools_state.gd` named the sample game's `Board`
-  class, so a project that replaced the sample failed the type check on a kit test. It uses
-  `GdUnitTestSuite`.
-- **Sample game.** Its own palette, written down beside the colours in
-  `scripts/game/game.gd`: lamps at night, a flagstone floor, cold iron lamps, the lit lamp the
-  one warm colour, the player the one bright blue. The night around the board is the clear colour
-  in `project.godot`. The old floor and lamp colours were flatuicolors.com swatches.
+  `docs/gotchas.md`: a `quit` with no session, long sequences and `--timeout`, captures kept
+  out of a sequence a headless run must pass, sequences that reach a target by meaning, one
+  press acting on two scenes in a test, the 20-method limit on a suite, and two PowerShell
+  traps.
+- **Kit test.** `test/kit/devtools/test_devtools_state.gd` named the `Board` class of the
+  sample game that kit 0.2 had at its root, so a project that replaced that game failed the
+  type check on a kit test. It uses `GdUnitTestSuite`.
+- **The kit's test game.** Its own palette, written down beside the colours in its
+  `game.gd`: lamps at night, a flagstone floor, cold iron lamps, the lit lamp the one warm
+  colour, the player the one bright blue. The night around the board is the clear colour in
+  its `project.godot`. The old floor and lamp colours were flatuicolors.com swatches.
 
 ## 0.2.0
 

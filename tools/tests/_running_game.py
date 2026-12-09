@@ -3,7 +3,7 @@
     with running_game(tmp_path, "session-1") as game:
         assert game.client("wait").returncode == 0
 
-    with running_game(tmp_path, "session-2", build=sample_game) as game:   # the kit's game
+    with running_game(tmp_path, "session-2", build=sample_game) as game:   # the sample game
 
 The game keeps its user data (the mailbox too) below the test's own folder, on every
 system. A test that uses it carries `@pytest.mark.real_godot`.
@@ -29,13 +29,17 @@ from _gate_fixtures import (
     user_data_env,
     write,
 )
+from _sample_game import SAMPLE_GAME
 
 DEVTOOLS = REPO / "tools" / "devtools.py"
 ADDON = Path("addons") / "agent_devtools"
-# What the sample game is made of. The editor plugins project.godot names are not: a game
-# loads none, and the import only says that one is missing.
-SAMPLE_FILES = ("project.godot", "main.tscn", "icon.svg", "icon.svg.import")
-SAMPLE_FOLDERS = ("scripts", str(ADDON))
+# What the sample game is made of: its own files (_sample_game.py), and the kit's icon and
+# addon. The editor plugins project.godot names are not: a game loads none, and the import
+# only says that one is missing.
+SAMPLE_FILES = ("project.godot", "main.tscn")
+SAMPLE_FOLDERS = ("scripts",)
+KIT_FILES = ("icon.svg", "icon.svg.import")
+KIT_FOLDERS = (str(ADDON),)
 # A name Godot has to change to make a folder of it: the client must change it the same way.
 PROJECT_NAME = 'Loop: the "game"?...'
 
@@ -129,13 +133,17 @@ def throwaway_game(project: Path, _godot: str, _env: dict[str, str]) -> None:
 
 
 def sample_game(project: Path, godot: str, env: dict[str, str]) -> None:
-    """The kit's sample game, as its files are, imported: its scripts name each other by
-    class, which Godot looks up in the cache an import writes."""
+    """The sample game with the kit's addon, as their files are, imported: its scripts name
+    each other by class, which Godot looks up in the cache an import writes."""
     project.mkdir(parents=True)
-    for name in SAMPLE_FILES:
-        shutil.copyfile(REPO / name, project / name)
-    for name in SAMPLE_FOLDERS:
-        shutil.copytree(REPO / name, project / name)
+    for source, files, folders in (
+        (SAMPLE_GAME, SAMPLE_FILES, SAMPLE_FOLDERS),
+        (REPO, KIT_FILES, KIT_FOLDERS),
+    ):
+        for name in files:
+            shutil.copyfile(source / name, project / name)
+        for name in folders:
+            shutil.copytree(source / name, project / name)
     imported = subprocess.run(
         [godot, "--headless", "--path", str(project), "--import"],
         env=env,

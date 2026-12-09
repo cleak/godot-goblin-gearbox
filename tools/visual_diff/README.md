@@ -31,7 +31,7 @@ on (wait a fixed number of frames, not a time). Capture on the same GPU and driv
 loosen the limits. Capture the scene twice before you approve a baseline: if the two
 differ, pass the second as `--noise`, or the diff will fail on its own.
 
-Across systems: a capture of the sample game made on Linux under Xvfb (Mesa's software
+Across systems: a capture of a small test game made on Linux under Xvfb (Mesa's software
 renderer) passes the defaults against a baseline made on Windows: rms 0.91, no changed pixel.
 Most pixels still differ by 1 to 4 levels, under `--pixel-threshold`. So `--noise` captures
 must come from the system that made the baseline: any difference at all is noise, and

@@ -3,29 +3,32 @@
 Godot 4.7 Standard (non-Mono), typed GDScript, PowerShell 7 (`pwsh`), Python 3.12 via `uv`.
 Windows, Linux, macOS: `docs/platforms.md`.
 Project is the owner's and overrides Kit.
-A `(sample)` section describes the kit's sample game: while one remains the game is undecided.
+An `(undecided)` section is a blank the owner fills: while one remains the game is undecided.
 Ask the owner before inventing its design. No answer: the smallest reading, each choice reported.
 A `(default)` section is a starting rule the owner has not confirmed.
 
 # Project
 
-## Mission (sample)
+## Mission (undecided)
 
-A sample game: light three lamps on a 7x5 grid. It exists to exercise the tools: keep it small.
+Not decided. Ask the owner what the game is: what the player does, and what a first
+playable shows. Write the answer here, in their words, and take the mark off the heading.
 
-## Fixed decisions (sample)
+## Fixed decisions (undecided)
 
-- 2D, Forward+, single-player, keyboard: `move_left/right/up/down`, `interact`, `pause`.
+- Not decided: 2D or 3D, the renderer, the players, the input devices and their actions.
 - Ask first: C#, GDExtension, a new addon, a new autoload.
 
-## Layout (sample)
+## Layout (undecided)
+
+A starting layout. Keep it or write the one this game uses, then take the mark off.
 
 | Path | Holds | May name |
 |---|---|---|
 | `scripts/core/` | Rules: pure `RefCounted`, no nodes | nothing |
-| `scripts/game/`, `main.tscn` | Nodes: input, drawing, DevTools commands | core |
-| `test/unit/`, `test/sequences/` | gdUnit4 suites; DevTools sequences (JSON) | any |
-| `spec/`, `test/property/`, `test/mutations/` | Task and requirement map; properties; mutants | |
+| `scripts/game/`, the scenes | Nodes: input, drawing, DevTools commands | core |
+| `<tests>/unit/`, `<tests>/sequences/` | gdUnit4 suites; DevTools sequences (JSON) | any |
+| `spec/`, `<tests>/property/`, `<tests>/mutations/` | Requirement map; properties; mutants | |
 | `tools/`, `addons/`, `kit.json` | The kit and its config. `addons/gdUnit4/`: never edit | |
 
 ## Architecture (default)

@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from _sample_game import SAMPLE_GAME
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
@@ -154,11 +155,12 @@ def test_a_schema_keyword_nobody_checks_is_an_error_not_a_pass() -> None:
 
 def test_the_shipped_profile_and_the_sample_registry_fit_their_schemas() -> None:
     assert runner.load_profile(REPO).data["profile"] == "B1"
-    registry = requirements.load(REPO / "spec" / "requirements.json")
+    registry = requirements.load(SAMPLE_GAME / "spec" / "requirements.json")
     assert registry is not None and len(registry["requirements"]) == 5
-    document = json.loads((REPO / "test" / "mutations" / "board.json").read_text("utf-8"))
+    document = json.loads((SAMPLE_GAME / "test" / "mutations" / "board.json").read_text("utf-8"))
     assert schema.problems(document, "mutations") == []
-    schedule = json.loads((REPO / "test" / "sequences" / "lamp.schedule.json").read_text("utf-8"))
+    lamp = SAMPLE_GAME / "test" / "sequences" / "lamp.schedule.json"
+    schedule = json.loads(lamp.read_text("utf-8"))
     assert schema.problems(schedule, "schedule") == []
     assert schema.problems(schedule | {"events": [{"tick": 0}]}, "schedule") == [
         "events[0]: missing 'action'",

@@ -11,8 +11,7 @@ config_version=5
 [application]
 
 config/name="Godot Goblin Gearbox"
-config/description="GDScript project template with gates and runtime tools for coding agents."
-run/main_scene="res://main.tscn"
+config/description="The kit's own workbench: gates and runtime tools for coding agents, and no game."
 config/features=PackedStringArray("4.7", "Forward Plus")
 config/icon="res://icon.svg"
 

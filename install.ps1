@@ -1,13 +1,24 @@
 <#
 .SYNOPSIS
-Install or upgrade godot-goblin-gearbox in an existing Godot 4.7 project.
+Create a new Godot 4.7 project with godot-goblin-gearbox in it, or install or upgrade the
+kit in an existing one.
 
 .DESCRIPTION
-Run it from a clone of the kit, pointing at the game:
+Run it from a clone of the kit. For a new game, naming a folder that is not there yet:
+
+    pwsh ./install.ps1 -New path/to/new-game -DryRun
+    pwsh ./install.ps1 -New path/to/new-game
+    pwsh ./install.ps1 -New path/to/new-game -Title "My Game"
+
+For a game you have, pointing at its folder, and later to bring its kit up to date:
 
     pwsh ./install.ps1 -Target path/to/game -DryRun
     pwsh ./install.ps1 -Target path/to/game
     pwsh ./install.ps1 -Target path/to/game -StrictWarnings
+
+With neither -New nor -Target it asks which of the two, then for the folder and, for a new
+project, the title. It asks only where somebody can answer: with its input redirected, or
+in a PowerShell started with -NonInteractive, it prints the two forms and exits 1.
 
 -DryRun prints the plan and writes nothing. -StrictWarnings also sets up the strict type check.
 
@@ -15,8 +26,28 @@ Windows and Linux; written for macOS and never run on one. A project the kit was
 into on one system is updated from another: the manifest holds forward-slash paths and
 hashes that read CRLF as LF.
 
-Commit the game first: without git there is no undo.
+Commit the game first: without git there is no undo. (A new project has nothing to undo.)
 
+New project    -New makes the folder and a Godot 4.7 Forward+ project with no game in it:
+               project.godot (the name is -Title, or the folder's name; no main scene, no
+               input action) and icon.svg, the kit's. Then the kit goes into it as into a
+               project you have, by the same steps: everything below holds for it. Besides:
+               - The strict type check is on from the start, as with -StrictWarnings.
+               - tools/ci/architecture_modules.json is written, once: the kit's layers
+                 (core, game, tests) with every glob optional, so the layering check is
+                 on and passes while there is no script (docs/architecture.md). It is
+                 yours from then on: no later run rewrites it or brings it back.
+               - "git init" on branch main, with no commit. Not when the folder is inside
+                 a repository, and not without git on PATH: a line says which.
+               - The folder is one that is not there yet, or an empty one. A repository
+                 cloned before it held anything counts as empty: its .git stays.
+               It ends with what to do next: setup, the check, the blanks of AGENTS.md
+               marked (undecided), the first commit. Later runs name the project with
+               -Target.
+               Refused, in one line, exit 1, nothing written: a folder that holds anything
+               (one that holds a Godot project is for -Target), a file, the kit itself or
+               a folder inside it, a -Title with a line break, -New with -Target, -Title
+               without -New. -DryRun writes nothing, not the folder either.
 Kit files      tools/ and addons/agent_devtools/ are copied, and brought up to date when
                this runs again from a newer kit. tools/kit_manifest.json records what was
                installed; commit it, and let only this script change it. A kit file you
@@ -47,7 +78,7 @@ gdUnit4        addons/gdUnit4/ is copied only when the project has none, whole o
                all (through addons/.gdUnit4.kit-partial/, renamed when complete).
 kit.json       The kit's Godot and gdUnit4 pins, source.include [], tests.root = the first
                of test/, tests/, spec/ that holds gdUnit4 suites (else test), and
-               gdscript.strict false (true with -StrictWarnings).
+               gdscript.strict false (true with -StrictWarnings, and in a new project).
 project.godot  Edited as text, every other byte kept: the DevTools autoload, the two
                editor plugins, devtools/allow_mutation=false. -StrictWarnings also sets the
                16 strict gdscript/warnings under [debug] to 2 (error); a value it replaces
@@ -59,8 +90,9 @@ Lint rules     Your .gdlintrc is kept. It judges your scripts only: the lint lea
 Removing it    tools/kit_manifest.json lists what to undo: "files" (the kit's), "seeded"
                (starter files) and "wrote": kit.json, gdUnit4, the starter test, each line
                added to .gitignore, and each project.godot edit (a section or line it
-               added, a value it replaced as "name 1 -> 2"). Steps: docs/tools.md,
-               "Removing the kit".
+               added, a value it replaced as "name 1 -> 2"); for a project -New made
+               also "architecture_modules", the layering rules it wrote. Steps:
+               docs/tools.md, "Removing the kit".
 Refused        Looked for before the first write; one line, exit 1, the project as it was:
                - A link (symbolic link, junction) on the way to a file this run writes or
                  deletes. The kit writes no file through a link: git does not look behind
@@ -82,13 +114,16 @@ Stopped        A run that stops halfway says so and names the file: a folder tha
                command again: the manifest already holds what it wrote. Ctrl+C before
                the first write ends it as it ends any script: nothing written, no line,
                exit 0.
+               A new project that stopped halfway is not finished by -New, which takes no
+               folder that holds anything: the line says to empty the folder first.
                No file is written in place: each is written beside its place under a
                temporary name (a dot, the name, then .kit-new) and takes its name when
                complete. So every file of the project is whole, old or new, also after a
                run that was killed. The next run deletes the temporary files it finds in
                the folders the kit writes into.
 
-Exit codes: 0 installed (or dry run); 1 refused, conflicts, stopped, or an incomplete kit copy.
+Exit codes: 0 installed or created (or dry run); 1 refused, conflicts, stopped, an incomplete
+kit copy, or no folder named where nobody can be asked.
 #>
 
 # No "#Requires -Version 7" on purpose: Windows PowerShell 5.1 gets one line that
@@ -96,10 +131,13 @@ Exit codes: 0 installed (or dry run); 1 refused, conflicts, stopped, or an incom
 
 [CmdletBinding()]
 param(
-    [string]$Target = "",
+    # The alias: -T was short for -Target before there was a -Title, and still is.
+    [Alias("T")][string]$Target = "",
     [switch]$StrictWarnings,
     [switch]$Force,
-    [switch]$DryRun
+    [switch]$DryRun,
+    [string]$New = "",
+    [string]$Title = ""
 )
 
 if ($PSVersionTable.PSVersion.Major -lt 7) {
@@ -110,10 +148,13 @@ if ($PSVersionTable.PSVersion.Major -lt 7) {
 
 $ErrorActionPreference = "Stop"
 $applying = $false   # true once this run has written to the target
+# What finishes a run that stopped halfway. A new project gets another line: -New takes
+# no folder that holds anything.
+$again = "run the same command again."
 trap {
     Write-Host "install: $($_.Exception.Message)" -ForegroundColor Red
     if ($applying) {
-        Write-Host "install: stopped halfway. Fix that, then run the same command again." -ForegroundColor Red
+        Write-Host "install: stopped halfway. Fix that, then $again" -ForegroundColor Red
     }
     exit 1
 }
@@ -188,6 +229,72 @@ func test_devtools_autoload_is_registered() -> void:
 '@
 # Its .uid sidecar, so the first import leaves nothing new to commit.
 $starterUid = "uid://qapyljxfsa0h"
+# A new project (-New): what Godot writes for an empty Forward+ project, and no game.
+$newProject = @'
+; Engine configuration file.
+; It's best edited using the editor UI and not directly,
+; since the parameters that go here are not all obvious.
+;
+; Format:
+;   [section] ; section goes between []
+;   param=value ; assign values to parameters
+
+config_version=5
+
+[application]
+
+config/name="{title}"
+config/features=PackedStringArray("{godot}", "Forward Plus")
+config/icon="res://icon.svg"
+'@
+$newIcon = "icon.svg"
+# The layering rules a new project starts with (tools/check_architecture.py): the kit's
+# layers, each glob optional, since a new project has none of the folders yet and a glob
+# that matches nothing fails. Project data: written once, by -New alone. {tests}: the
+# test folder.
+$layersPath = "tools/ci/architecture_modules.json"
+$layersSeed = @'
+{
+  "_readme": [
+    "Layering rules for tools/check_architecture.py. Delete this file to switch the check off.",
+    "modules: a .gd file belongs to the first module whose globs match it, so order matters.",
+    "  globs       Project-relative paths. * stays inside one folder, ** crosses folders.",
+    "              A glob that matches nothing fails; write {\"glob\": \"...\", \"optional\": true}",
+    "              for one that may.",
+    "  may_depend  Modules this one may name (class_name, autoload, preload, load, extends).",
+    "              \"*\" allows any. A module may always name itself.",
+    "  pure        true: no Node-derived class, no signal, no autoload. Logic that runs",
+    "              headless, without a scene tree.",
+    "ignore: globs for scripts the check leaves alone. A script in no module and not",
+    "        ignored fails, so a new folder cannot dodge the rules.",
+    "cycles: true (the default) fails scripts that preload or extend each other in a",
+    "        ring; false turns that rule off.",
+    "To add a layer: add a module here, then name it in the may_depend of each module",
+    "that is allowed to use it. Example, a UI layer over the game:",
+    "  \"ui\": {\"globs\": [\"scripts/ui/**\"], \"may_depend\": [\"core\", \"game\"]}",
+    "placed before \"game\" if scripts/ui sits inside a folder that game's globs also match."
+  ],
+  "modules": {
+    "core": {
+      "_note": "Rules and data: RefCounted and Resource scripts only.",
+      "globs": [{"glob": "scripts/core/**", "optional": true}],
+      "may_depend": [],
+      "pure": true
+    },
+    "game": {
+      "_note": "Nodes and scenes' scripts, including any script beside project.godot.",
+      "globs": [{"glob": "scripts/game/**", "optional": true}, {"glob": "*.gd", "optional": true}],
+      "may_depend": ["core"]
+    },
+    "tests": {
+      "globs": [{"glob": "{tests}/**", "optional": true}],
+      "may_depend": ["*"]
+    }
+  },
+  "ignore": ["addons/**", "tools/**"],
+  "cycles": true
+}
+'@
 
 function Stop-Install {
     param([string]$Message)
@@ -626,6 +733,98 @@ function Write-Detail {
     foreach ($path in $Paths) { Write-Host ("  {0,-14} {1} {2}" -f "", $Mark, $path) -ForegroundColor DarkGray }
 }
 
+function Get-RepositoryAbove {
+    # The nearest folder above -Folder that holds a .git (a repository, or a work tree of
+    # one), or nothing. -Folder itself is not looked at, and need not exist.
+    param([string]$Folder)
+    $above = [System.IO.Path]::GetDirectoryName($Folder)
+    while ($above -and -not (Test-Path -LiteralPath ([System.IO.Path]::Combine($above, ".git")))) {
+        $above = [System.IO.Path]::GetDirectoryName($above)
+    }
+    return $above
+}
+
+# --- Which of the two -----------------------------------------------------------------
+# A run with neither -New nor -Target asks, where somebody can answer.
+
+function Test-CanAsk {
+    # False where a question would wait for ever or fail: input that is redirected, a
+    # session nobody types into, a PowerShell started with -NonInteractive.
+    if ([Console]::IsInputRedirected -or -not [Environment]::UserInteractive) { return $false }
+    foreach ($argument in [Environment]::GetCommandLineArgs()) {
+        # As PowerShell reads its own switch: -NonInteractive, or its start from -noni on.
+        $name = $argument.TrimStart('-', '/')
+        $ignoreCase = [System.StringComparison]::OrdinalIgnoreCase
+        if ($argument -match '^(-|/)' -and $name.Length -ge 4 -and "noninteractive".StartsWith($name, $ignoreCase)) {
+            return $false
+        }
+    }
+    return $true
+}
+
+function Read-InstallChoice {
+    # Asks what the run is for and returns New, Target and Title as the switches would
+    # hold them, or nothing after three answers in a row that are none. -Ask takes a
+    # question and returns the line typed: Read-Host here, its own stand-in in a test.
+    param([scriptblock]$Ask)
+    Write-Host "What is the kit for?"
+    Write-Host "  1  A new game: make a Godot project with the kit in it"
+    Write-Host "  2  A game you have: put the kit into its Godot project, or update it there"
+    $choice = ""
+    for ($attempt = 0; $attempt -lt 3 -and -not $choice; $attempt++) {
+        $answer = "$(& $Ask 'Type 1 or 2')".Trim().ToLowerInvariant()
+        if ($answer -in @("1", "n", "new")) { $choice = "new" }
+        if ($answer -in @("2", "e", "existing")) { $choice = "existing" }
+    }
+    if (-not $choice) { return $null }
+    $question = "Folder of your Godot project (the one that holds project.godot)"
+    if ($choice -eq "new") { $question = "Folder for the new project (one that does not exist yet, or an empty one)" }
+    $folder = ""
+    for ($attempt = 0; $attempt -lt 3 -and -not $folder; $attempt++) {
+        # A path pasted from a file manager comes in quotes.
+        $folder = "$(& $Ask $question)".Trim()
+        foreach ($quote in @('"', "'")) {
+            if ($folder.Length -ge 2 -and $folder.StartsWith($quote) -and $folder.EndsWith($quote)) {
+                $folder = $folder.Substring(1, $folder.Length - 2).Trim()
+            }
+        }
+    }
+    if (-not $folder) { return $null }
+    $asked = [PSCustomObject]@{ New = ""; Target = ""; Title = "" }
+    if ($choice -eq "new") {
+        $asked.New = $folder
+        $asked.Title = "$(& $Ask "Title of the game (Enter: the folder's name)")".Trim()
+    } else {
+        $asked.Target = $folder
+    }
+    return $asked
+}
+
+function Initialize-Repository {
+    # "git init" in the new project, on branch main, with no commit: a commit needs a name
+    # and an address, which may not be set. Returns "" or what git said went wrong.
+    $ErrorActionPreference = "Continue"   # what git writes to stderr is no error of this script
+    # init.defaultBranch is read by git 2.28 and newer; an older one is told by the
+    # second command, which a newer one takes as said twice.
+    $steps = [ordered]@{
+        "init"         = @("-c", "init.defaultBranch=main", "init", "--quiet")
+        "symbolic-ref" = @("symbolic-ref", "HEAD", "refs/heads/main")
+    }
+    foreach ($step in $steps.Keys) {
+        $arguments = $steps[$step]
+        try {
+            $said = @(& git -C $targetRoot @arguments 2>&1 | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
+        } catch {
+            return "git ${step}: $($_.Exception.Message)"   # a git that cannot be started
+        }
+        if ($LASTEXITCODE -ne 0) {
+            $why = if ($said.Count -gt 0) { $said[-1] } else { "exit code $LASTEXITCODE" }
+            return "git ${step}: $why"
+        }
+    }
+    return ""
+}
+
 # --- The kit copy ---------------------------------------------------------------------
 
 $absent = @($seedFiles + $requiredFiles | Where-Object { -not [System.IO.File]::Exists((Join-Relative $kitRoot $_)) })
@@ -656,14 +855,37 @@ $preCommitText = $preCommitSeed.Replace("{0}", $gdtoolkitRelease).Replace("`r`n"
 
 # --- The target -----------------------------------------------------------------------
 
-if (-not $Target.Trim()) {
-    Stop-Install "name the game's folder:  pwsh ./install.ps1 -Target path/to/game"
+if ($New.Trim() -and $Target.Trim()) {
+    Stop-Install "-New makes a project and -Target names one you have: give one of the two."
 }
-$targetRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Target)
+if (-not $New.Trim() -and -not $Target.Trim()) {
+    $asked = $null
+    if (Test-CanAsk) {
+        try {
+            $asked = Read-InstallChoice { param($Question) Read-Host $Question }
+        } catch {
+            $asked = $null   # a host that cannot ask after all
+        }
+    }
+    if ($null -eq $asked) {
+        Write-Host "install: name the game's folder." -ForegroundColor Red
+        Write-Host "  a new Godot project with the kit in it:  pwsh ./install.ps1 -New path/to/new-game"
+        Write-Host "  a Godot project you have:                pwsh ./install.ps1 -Target path/to/game"
+        exit 1
+    }
+    $New = $asked.New
+    $Target = $asked.Target
+    if ($asked.Title) { $Title = $asked.Title }
+}
+# One installer for both: -New plans the project it makes, and from here on that project
+# is the target. Nothing of it is on disk before the first write.
+$isNew = [bool]$New.Trim()
+if ($Title.Trim() -and -not $isNew) { Stop-Install "-Title names a new project: it goes with -New." }
+$targetRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($(if ($isNew) { $New } else { $Target }))
 $targetRoot = [System.IO.Path]::GetFullPath($targetRoot).TrimEnd('\', '/')
 $projectFile = Join-Relative $targetRoot "project.godot"
-if (-not (Test-TargetFile "project.godot")) {
-    Stop-Install "no project.godot in '$targetRoot'. Point -Target at a Godot project; for a new game use the kit itself as the template."
+if (-not $isNew -and -not (Test-TargetFile "project.godot")) {
+    Stop-Install "no project.godot in '$targetRoot'. Point -Target at a Godot project; for a new game:  pwsh ./install.ps1 -New path/to/new-game"
 }
 # As written, and with every link on the way followed: a link to the kit is the kit. A
 # kit folder that answers to this script's name in other letters is on a volume that takes
@@ -682,21 +904,62 @@ $places = @(
 )
 foreach ($pair in $places) {
     if ($pair[0].Equals($pair[1], $pathCase) -or $pair[0].StartsWith($pair[1] + $separator, $pathCase)) {
+        if ($isNew) { Stop-Install "-New is the kit itself, or a folder inside it. Name a folder of your own." }
         Stop-Install "-Target is the kit itself, or a folder inside it. Point it at your own project."
     }
 }
-try {
-    $projectBytes = [System.IO.File]::ReadAllBytes($projectFile)
-} catch [System.UnauthorizedAccessException], [System.IO.IOException] {
-    # Open in another program, or no permission: the system's own reason, not a guess.
-    $reason = $_.Exception.Message.TrimEnd('.')
-    Stop-Install "project.godot cannot be read: $reason. Close the program that holds it or make it readable, then run again."
+$projectTitle = ""
+if ($isNew) {
+    # What is there already, the folder or the nearest one above it that exists.
+    $there = $targetRoot
+    while ($there -and -not (Test-Path -LiteralPath $there)) { $there = [System.IO.Path]::GetDirectoryName($there) }
+    $emptyOne = "Name a folder that does not exist yet, or an empty one (a .git folder alone counts as empty)."
+    if ($there -and -not [System.IO.Directory]::Exists($there)) {
+        Stop-Install "'$there' is a file. -New makes a folder. $emptyOne"
+    }
+    # A repository somebody made for the game and cloned before it held anything is empty
+    # for this purpose: its .git stays, and the project goes beside it.
+    $held = @()
+    if ($there -eq $targetRoot) {
+        $held = @([System.IO.Directory]::EnumerateFileSystemEntries($targetRoot) |
+            Where-Object { [System.IO.Path]::GetFileName($_) -cne ".git" })
+    }
+    if ($held.Count -gt 0) {
+        if (Test-TargetFile "project.godot") {
+            Stop-Install "'$targetRoot' holds a Godot project. Put the kit into it with -Target; -New makes a new one."
+        }
+        Stop-Install "'$targetRoot' is not empty. -New makes a project in a folder that holds nothing. $emptyOne"
+    }
+    if (-not [System.IO.File]::Exists((Join-Relative $kitRoot $newIcon))) {
+        Stop-Install "this kit copy is incomplete ($kitRoot): no $newIcon. Clone or download the kit again."
+    }
+    $projectTitle = $Title.Trim()
+    if (-not $projectTitle) { $projectTitle = [System.IO.Path]::GetFileName($targetRoot) }
+    if (-not $projectTitle) { $projectTitle = "New Game" }   # a drive's own folder has no name
+    if ($projectTitle -match '[\x00-\x1f\x7f]') {
+        Stop-Install "-Title holds a line break or a control character. Give the game's name on one line."
+    }
+    # A string of project.godot, as Godot writes one.
+    $written = $projectTitle.Replace('\', '\\').Replace('"', '\"')
+    $projectText = ($newProject -replace "`r`n", "`n").Replace("{godot}", $kitGodotMinor).Replace("{title}", $written) + "`n"
+    $StrictWarnings = $true   # no code yet to bring up to it
+    $again = "empty '$targetRoot' and run the same command again."
+} else {
+    try {
+        $projectBytes = [System.IO.File]::ReadAllBytes($projectFile)
+    } catch [System.UnauthorizedAccessException], [System.IO.IOException] {
+        # Open in another program, or no permission: the system's own reason, not a guess.
+        $reason = $_.Exception.Message.TrimEnd('.')
+        Stop-Install "project.godot cannot be read: $reason. Close the program that holds it or make it readable, then run again."
+    }
+    try {
+        $projectText = $utf8.GetString($projectBytes)
+    } catch {
+        Stop-Install "project.godot is not UTF-8 text. Save it again from the Godot editor, then run again."
+    }
 }
-try {
-    $projectText = $utf8.GetString($projectBytes)
-} catch {
-    Stop-Install "project.godot is not UTF-8 text. Save it again from the Godot editor, then run again."
-}
+# False for a new project whose folder is still to be made: nothing can be listed there.
+$targetThere = [System.IO.Directory]::Exists($targetRoot)
 $configVersion = "$(Get-ProjectValue $projectText '' 'config_version')".Trim()
 if ($configVersion -ne "5") {
     $found = if ($configVersion) { "config_version=$configVersion" } else { "no config_version" }
@@ -712,7 +975,7 @@ if ($projectMinor -and $projectMinor -ne $kitGodotMinor) {
     $notes.Add("project.godot does not say which Godot it is for; the kit is built and tested for $kitGodotMinor.")
 }
 $isMono = $features.Contains('"C#"') -or ($null -ne (Get-ProjectValue $projectText "dotnet" "project/assembly_name")) -or
-    @([System.IO.Directory]::EnumerateFiles($targetRoot, "*.csproj")).Count -gt 0
+    ($targetThere -and @([System.IO.Directory]::EnumerateFiles($targetRoot, "*.csproj")).Count -gt 0)
 if ($isMono) {
     $notes.Add("this is a C# project: the kit's tools run the standard (non-Mono) Godot and check GDScript only.")
 }
@@ -780,7 +1043,7 @@ if ($hasKitJson) {
             "$($weak.Count) of $($strictWarningNames.Count) strict warnings are not errors yet. " +
             'To start with it off, add:  "gdscript": {"strict": false}')
     }
-} else {
+} elseif ($targetThere) {
     # In the project's own spelling, which the tools read as written: Tests/ is "Tests".
     $rootFolders = Get-Ordered @([System.IO.Directory]::EnumerateDirectories($targetRoot) |
             ForEach-Object { [System.IO.Path]::GetFileName($_) })
@@ -801,6 +1064,11 @@ $starterRecord = [string]$previousWrote["starter_test"]
 $needsStarter = -not (Test-HasSuite (Join-Relative $targetRoot $testRootName)) -and
     (-not $starterRecord -or $previousUnfinished.ContainsKey($starterRecord))
 if ($needsStarter) { $starterRecord = $starterRelative }
+# The layering rules: written when the project is made and never again. The record stays,
+# for whoever removes the kit.
+$layersRecord = [string]$previousWrote["architecture_modules"]
+if ($isNew) { $layersRecord = $layersPath }
+$layersText = ($layersSeed -replace "`r`n", "`n").Replace("{tests}", $testRootName) + "`n"
 
 $patch = Get-ProjectPatch -Text $projectText -Strict ([bool]$StrictWarnings) -DevToolsUid $devtoolsUid
 if ($patch.Problem) { Stop-Install $patch.Problem }
@@ -1039,6 +1307,8 @@ $wrote = [ordered]@{
     project_godot = Join-Record $previousWrote["project_godot"] $projectRecord
     gitignore     = Join-Record $previousWrote["gitignore"] $ignorePatch.Missing
 }
+# Only in the manifest of a project -New made: every other manifest stays as it was.
+if ($layersRecord) { $wrote["architecture_modules"] = $layersRecord }
 $manifest = [ordered]@{
     kit_version = $kitVersion
     hash        = "sha256 of the file with CRLF read as LF"
@@ -1062,6 +1332,7 @@ function Get-PathObstacle {
     # file system keeps apart from the kit's by letter case only, a file where a folder
     # has to be (or a folder where a file has to be). -Folder: the path is a folder's.
     param([string]$Relative, [switch]$Folder)
+    if (-not $targetThere) { return $null }   # a new project's folder: nothing is in the way
     $parts = $Relative.Split('/')
     $parent = $targetRoot
     $walked = ""
@@ -1168,6 +1439,7 @@ $writtenFiles.AddRange([string[]]@($removals))
 $writtenFiles.AddRange([string[]]$seedWrites)
 if (-not $hasKitJson) { $writtenFiles.Add("kit.json") }
 if ($needsStarter) { $writtenFiles.AddRange([string[]]@($starterRelative, "$starterRelative.uid")) }
+if ($isNew) { $writtenFiles.AddRange([string[]]@($newIcon, $layersPath)) }
 if ($patch.Changes.Count -gt 0) { $writtenFiles.Add("project.godot") }
 if ($ignorePatch.Missing.Count -gt 0) { $writtenFiles.Add(".gitignore") }
 $writtenFolders = @()
@@ -1214,17 +1486,31 @@ if ($otherLetterNames.Count -gt 0) {
 # GitHub and pre-commit read their files at the repository's root alone.
 $rootOnly = @(".github/workflows/ci.yml", ".github/copilot-instructions.md", ".pre-commit-config.yaml")
 $rootOnlyNew = @($rootOnly | Where-Object { $seedNew.Contains($_) })
-if ($rootOnlyNew.Count -gt 0 -and -not (Test-Path -LiteralPath (Join-Relative $targetRoot ".git"))) {
-    $above = [System.IO.Path]::GetDirectoryName($targetRoot)
-    while ($above -and -not (Test-Path -LiteralPath ([System.IO.Path]::Combine($above, ".git")))) {
-        $above = [System.IO.Path]::GetDirectoryName($above)
-    }
-    if ($above) {
-        $prefix = $targetRoot.Substring($above.TrimEnd('\', '/').Length + 1).Replace('\', '/')
-        $notes.Add("the project is the folder '$prefix' of a git repository. GitHub and pre-commit read " +
-            "$($rootOnlyNew -join ', ') at the repository's root only: move them there and put '$prefix/' in " +
-            "front of the paths they name; the workflow also needs 'working-directory: $prefix' under 'defaults: run:'.")
-    }
+$repositoryAbove = $null   # the repository the project is a folder of, when it is not its root
+if (($isNew -or $rootOnlyNew.Count -gt 0) -and -not (Test-Path -LiteralPath (Join-Relative $targetRoot ".git"))) {
+    $repositoryAbove = Get-RepositoryAbove $targetRoot
+}
+if ($rootOnlyNew.Count -gt 0 -and $repositoryAbove) {
+    $prefix = $targetRoot.Substring($repositoryAbove.TrimEnd('\', '/').Length + 1).Replace('\', '/')
+    $notes.Add("the project is the folder '$prefix' of a git repository. GitHub and pre-commit read " +
+        "$($rootOnlyNew -join ', ') at the repository's root only: move them there and put '$prefix/' in " +
+        "front of the paths they name; the workflow also needs 'working-directory: $prefix' under 'defaults: run:'.")
+}
+# A new project is its own repository, unless it is a folder of one or there is no git.
+$gitRow = ""
+$gitColor = ""
+$makeRepository = $false
+if ($isNew -and (Test-Path -LiteralPath (Join-Relative $targetRoot ".git"))) {
+    # Cloned before it held anything: the repository is there, and the project is its root.
+    $gitRow = "no git init: the folder is a repository already"
+} elseif ($isNew -and $repositoryAbove) {
+    $gitRow = "no git init: the folder is inside the repository '$($repositoryAbove.TrimEnd('\', '/'))'"
+} elseif ($isNew -and -not (Get-Command git -CommandType Application -ErrorAction SilentlyContinue)) {
+    $gitRow = "git is not on PATH: no repository was made. Install git, then in the folder:  git init -b main"
+    $gitColor = "Yellow"
+} elseif ($isNew) {
+    $makeRepository = $true
+    $gitRow = "git init, branch main; no commit"
 }
 # A file this run replaces, adds to or deletes is opened for writing, and closed unchanged.
 $locked =[System.Collections.Generic.List[string]]::new()
@@ -1246,6 +1532,7 @@ if ($locked.Count -gt 0) {
 # --- Report ---------------------------------------------------------------------------
 
 $mode = if ($DryRun) { "   (dry run: nothing is written)" } else { "" }
+if ($isNew) { $mode = if ($DryRun) { "   (a new project; dry run: nothing is written)" } else { "   (a new project)" } }
 Write-Host "godot-goblin-gearbox $kitVersion -> $targetRoot$mode" -ForegroundColor Cyan
 Write-Host ""
 
@@ -1268,12 +1555,16 @@ if ($conflicts.Count -gt 0) {
 }
 if ($clashes.Count + $conflicts.Count -gt 0) { exit 1 }
 
-$new = @($writes | Where-Object { $_.Why -eq "new" } | ForEach-Object { $_.Relative })
+if ($isNew) {
+    Write-Row "new project" "`"$projectTitle`": project.godot, $newIcon   (Godot $kitGodotMinor, Forward+; no scene, no script)"
+}
+# Not $new: that is the -New switch, a string.
+$newFiles = @($writes | Where-Object { $_.Why -eq "new" } | ForEach-Object { $_.Relative })
 $updated = @($writes | Where-Object { $_.Why -eq "update" } | ForEach-Object { $_.Relative })
-$kitRow = "$($new.Count) new, $($updated.Count) updated, $($script:unchanged) unchanged"
+$kitRow = "$($newFiles.Count) new, $($updated.Count) updated, $($script:unchanged) unchanged"
 if ($removals.Count -gt 0) { $kitRow += ", $($removals.Count) removed" }
 Write-Row "kit files" "$kitRow   ($($ownedTrees -join '/, ')/)"
-if ($DryRun) { Write-Detail "+" $new }
+if ($DryRun) { Write-Detail "+" $newFiles }
 Write-Detail "~" $updated
 Write-Detail "-" $removals
 foreach ($relative in $leftBehind) {
@@ -1309,9 +1600,11 @@ if ($agentsCopyThere) {
     }
 }
 if ($needsStarter) { Write-Row "starter test" "$starterRelative   (no gdUnit4 suite under $testRootName/)" }
+if ($isNew) { Write-Row "layering" "$layersPath   (the layering check is on: docs/architecture.md)" }
 Write-Row "project.godot" $(if ($patch.Changes.Count) { $patch.Changes -join "; " } else { "no change" })
 Write-Row ".gitignore" $(if ($ignorePatch.Missing.Count) { "+ " + ($ignorePatch.Missing -join " ") } else { "no change" })
 Write-Row "manifest" $(if ($manifestChanged) { "$manifestPath   (commit it)" } else { "no change" })
+if ($gitRow) { Write-Row "git" $gitRow $gitColor }
 if ($leftovers.Count -gt 0) {
     Write-Row "left over" "$($leftovers.Count) temporary file(s) of a run that was cut short"
     Write-Detail "-" $leftovers
@@ -1342,7 +1635,10 @@ if ($pending -eq 0) {
 # what this run writes beside the kit's files ("wrote", and "unfinished" for the starter
 # files on their way), so that record is never lost; "files" and "seeded" stay as they
 # were, so the next run still knows an update from a change of yours. Last, complete.
+# A new project is written by the same steps, its own two files among them: its folder
+# is made by the first write, and from then on it holds something.
 
+if ($isNew) { $applying = $true }
 if ($manifestChanged) {
     $started = [ordered]@{
         kit_version = $(if ($hadManifest) { $installedVersion } else { $kitVersion })
@@ -1414,6 +1710,11 @@ $($godotPins -join "`n")
         Write-TextFile (Join-Relative $targetRoot $starterRelative) $starterText
         Write-TextFile (Join-Relative $targetRoot "$starterRelative.uid") "$starterUid`n"
     }
+    if ($isNew) {
+        Copy-KitFile $newIcon
+        Write-TextFile (Join-Relative $targetRoot $layersPath) $layersText
+    }
+    # A new project's whole file: the text it starts with, and the kit's entries.
     if ($patch.Changes.Count -gt 0) { Write-TextFile $projectFile $patch.Text }
     if ($ignorePatch.Missing.Count -gt 0) {
         # Its own bytes as they are, then the kit's lines.
@@ -1427,7 +1728,8 @@ $($godotPins -join "`n")
 } finally {
     # Neither finished nor failed: stopped from outside (Ctrl+C), which no trap sees.
     if (-not $finished -and -not $failed) {
-        Write-Host "install: interrupted: stopped halfway. Run the same command again." -ForegroundColor Red
+        $said = $again.Substring(0, 1).ToUpperInvariant() + $again.Substring(1)
+        Write-Host "install: interrupted: stopped halfway. $said" -ForegroundColor Red
         # `exit` cannot set the exit code of a script with [CmdletBinding()] that is being
         # stopped; the host can. Only where this process was started to run this script
         # (pwsh -File): in a session somebody types into, it would end the session.
@@ -1443,6 +1745,24 @@ $($godotPins -join "`n")
 }
 
 # No comment after a command: a zsh somebody types into hands it over as arguments.
+if ($isNew) {
+    if ($makeRepository) {
+        # The project is whole without it: said, and the run goes on.
+        $problem = Initialize-Repository
+        if ($problem) {
+            Write-Host "note: no repository was made ($problem). In the folder:  git init -b main" -ForegroundColor Yellow
+            Write-Host ""
+        }
+    }
+    Write-Host "Created. Next (Python tools, Godot $kitGodot, first import, doctor; then every gate):" -ForegroundColor Green
+    Write-Host "  cd `"$targetRoot`""
+    Write-Host "  pwsh ./tools/setup.ps1 -InstallGodot"
+    Write-Host "  pwsh ./tools/check.ps1"
+    Write-Host "Then open AGENTS.md, fill in the sections marked (undecided), and make the first commit:"
+    Write-Host "  git add ."
+    Write-Host "  git commit -m `"New project with godot-goblin-gearbox $kitVersion`""
+    exit 0
+}
 Write-Host "Installed. Next, in $targetRoot (Python tools, Godot $kitGodot, first import, doctor; then every gate):" -ForegroundColor Green
 Write-Host "  pwsh ./tools/setup.ps1 -InstallGodot"
 Write-Host "  pwsh ./tools/check.ps1"

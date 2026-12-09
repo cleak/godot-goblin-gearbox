@@ -349,7 +349,10 @@ def _without_kit_entries(text: str, record: list[str]) -> str:
 
 
 def test_blank_project_gets_the_kit(kit: Path, target: Path) -> None:
-    assert (kit / "tools" / "tests").is_dir() and (kit / PROJECT_DATA).is_file()
+    assert (kit / "tools" / "tests").is_dir()
+    # The kit's own root has no layering rules any more (it holds no game). A kit copy that
+    # has project data under tools/ci/ must still not hand it to a project.
+    _write(kit / PROJECT_DATA, "{}\n")
     # What a file manager left in the kit's folders is not the kit's.
     litter = [
         f"{folder}/{name}" for folder in ("tools/ci", "docs", "addons/gdUnit4") for name in LITTER

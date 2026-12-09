@@ -4,10 +4,10 @@ A mutant is one explicit patch to one production script, written down in a file 
 <tests>/mutations/ (the profile's paths.mutations):
 
     {"schema_version": 1, "mutants": [
-      {"id": "edge-lets-you-out", "file": "scripts/core/board.gd",
-       "find": "if not contains(target):", "replace": "if false:",
+      {"id": "<what goes wrong>", "file": "scripts/core/<rules>.gd",
+       "find": "<a line of the script>", "replace": "<the same line, broken>",
        "fault": "boundary", "critical": true, "requirements": ["P01-R02"],
-       "tests": ["test/unit/test_board.gd"]}]}
+       "tests": ["<tests>/unit/test_<rules>.gd"]}]}
 
 `file` is the script's own project-relative path: no "..", no link, no other spelling.
 `find` must stand in the file exactly once, or `occurrence` says which one (from 1),

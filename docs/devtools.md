@@ -13,7 +13,7 @@ Start the game in the background, under a session name of your own: letters, dig
 Windows, in pwsh:
 
 ```powershell
-$env:GODOT_AGENT_SESSION = "fix-lamp-1"
+$env:GODOT_AGENT_SESSION = "agent-1"
 $game = Start-Process pwsh "-NoProfile -File tools/godot.ps1" -PassThru
 $game.Id                                      # write it down: the one process you may stop
 ```
@@ -21,7 +21,7 @@ $game.Id                                      # write it down: the one process y
 Linux, in bash (macOS: the same lines, not run):
 
 ```bash
-export GODOT_AGENT_SESSION=fix-lamp-1
+export GODOT_AGENT_SESSION=agent-1
 mkdir -p artifacts
 pwsh ./tools/godot.ps1 > artifacts/game.log 2>&1 < /dev/null &
 ```
@@ -37,7 +37,7 @@ Then, on every system:
 ```sh
 uv run python tools/devtools.py wait
 uv run python tools/devtools.py input sequence <tests>/sequences/<name>.json
-uv run python tools/devtools.py screenshot --filename lamp_lit.png
+uv run python tools/devtools.py screenshot --filename <feature>_<state>.png
 uv run python tools/devtools.py performance
 uv run python tools/devtools.py input clear
 uv run python tools/devtools.py quit
@@ -68,7 +68,7 @@ uv run python tools/devtools.py quit
   written prints `Screenshot not written: <path>` and fails. Check: the right scene and state,
   nothing clipped or off screen, text readable, the change you made visible.
 - A game with a session writes to `<user data>/screenshots/<session>/`: two sessions never
-  overwrite each other's `smoke.png`. Without a session it is `<user data>/screenshots/`.
+  overwrite each other's captures. Without a session it is `<user data>/screenshots/`.
 - A look worth keeping: copy the PNG to a baseline and compare later captures with
   `uv run python tools/visual_diff/compare.py <baseline> <capture> --output-dir <dir>`
   (exit 1 when they differ).
@@ -84,7 +84,7 @@ The same launch in pwsh on Linux without a display. `$game` is `xvfb-run`, not G
 is not the pid `wait` prints.
 
 ```powershell
-$env:GODOT_AGENT_SESSION = "fix-lamp-2"
+$env:GODOT_AGENT_SESSION = "agent-2"
 New-Item -ItemType Directory -Force artifacts | Out-Null
 $game = Start-Process xvfb-run -ArgumentList '-a','pwsh','-NoProfile','-File','tools/godot.ps1' -PassThru -RedirectStandardOutput artifacts/game.log -RedirectStandardError artifacts/game.err
 ```
@@ -162,25 +162,27 @@ command and every reply is a file of its own.
 ## Sequences
 
 A JSON file of steps. Prefer one to a string of single commands: it repeats, it asserts, and a
-failed step releases every held action. For the sample game:
+failed step releases every held action. Its shape, with your game's names in the angle
+brackets:
 
 ```json
 {
-  "description": "Reset, walk to a lamp, light it",
+  "description": "<what it proves>",
   "steps": [
-    {"type": "call", "action": "reset"},
-    {"type": "tap", "action": "move_right"},
-    {"type": "tap", "action": "move_right"},
-    {"type": "hold", "action": "move_up", "seconds": 1.0,
-     "until": {"node": ".", "property": "player_cell", "equals": {"x": 5, "y": 1}}},
-    {"type": "tap", "action": "interact"},
-    {"type": "assert", "node": ".", "property": "lit_count", "equals": 1},
+    {"type": "call", "action": "<your reset command>"},
+    {"type": "tap", "action": "<action>"},
+    {"type": "hold", "action": "<action>", "seconds": 1.0,
+     "until": {"node": ".", "property": "<property>", "ge": 3}},
+    {"type": "assert", "node": ".", "property": "<property>", "equals": 1},
     {"type": "wait", "seconds": 2.0,
-     "until": {"node": "Hud/Status", "property": "text", "equals": "Lamps 1/3   Moves 3"}},
-    {"type": "screenshot", "filename": "lamp_lit.png"}
+     "until": {"node": "<Hud>/<Label>", "property": "text", "equals": "<the text it shows>"}},
+    {"type": "screenshot", "filename": "<feature>_<state>.png"}
   ]
 }
 ```
+
+What an `equals` holds depends on the property: `3` for a count, `{"x": 5, "y": 1}` for a
+`Vector2i`, `"Paused"` for a label's text ([JSON values](#json-values)).
 
 | `type` | Fields | Does |
 |---|---|---|
@@ -201,23 +203,20 @@ failed step releases every held action. For the sample game:
   starts and each wait or tap stops at it: `timed out at step <n>`. A `call` running when it
   passes finishes first.
 - Start with a `call` to a command of your game that resets it. The sequence then passes
-  however the game was left. The sample: `test/sequences/smoke.json`.
-- While the kit's tests are kept, its `pytest` gate plays `smoke.json` headless
-  (`tools/tests/test_devtools_cli.py`): its one `screenshot` step comes last, and every step
-  before it passes with no window. Captures of each beat go in a sequence of their own. It
-  copies only `project.godot`, `main.tscn`, `icon.svg`, `icon.svg.import`, `scripts/` and
-  `addons/agent_devtools/` (`tools/tests/_running_game.py`): a game that loads other files fails
-  it however its capture is placed.
+  however the game was left.
+- A headless game runs every step but `screenshot`. A sequence a headless run must pass
+  takes no capture; the captures of each beat go in a sequence of their own.
 - Where the path is not what a sequence proves (a menu, a grid, a hand of cards), steps that
   walk to fixed places break when a seed changes the layout. Reach the target by meaning: a
   `call` step to a command of your own (`"action": "focus", "args": {"item": "<id>"}`), then
-  a `tap` of `interact`. One sequence walks by input, to prove the keys, and asserts what its
-  first input acts on after the reset. After a layout change, run every sequence again.
+  a `tap` of the action that picks it. One sequence walks by input, to prove the keys, and
+  asserts what its first input acts on after the reset. After a layout change, run every
+  sequence again.
 - Assert state, not pixels. A screenshot is for how it looks.
 - A `call` step cannot start another sequence.
 - A failure is one line and exit 1. Steps are counted from 0:
   `Failed: Sequence a5164a2d failed at step 1 of 3 (counted from 0): Assertion failed:
-  .:lit_count is 0, expected 5`.
+  .:<property> is 0, expected 5`.
 - There is no repeat: thirty moves are thirty `tap` lines.
 
 ## Steps, snapshots, traces
@@ -228,7 +227,7 @@ it.
 
 ```sh
 uv run python tools/devtools.py capabilities
-uv run python tools/devtools.py snapshot --read .:player_cell,lit_count
+uv run python tools/devtools.py snapshot --read <node>:<a,b>
 uv run python tools/devtools.py input schedule <tests>/sequences/<name>.schedule.json
 uv run python tools/devtools.py trace-start --fixture reset --every 30
 uv run python tools/devtools.py trace-stop
@@ -240,7 +239,7 @@ uv run python tools/verify.py replay --trace artifacts/traces/<name>.json
   `snapshot` prints them all.
 - A schedule sends each input for a named step and reads each checkpoint after a named
   step, inside the game: no poll of the mailbox can overshoot. Ticks count from 1 when it
-  begins. The sample: `test/sequences/lamp.schedule.json`.
+  begins.
 - A clock that stands still ends the schedule as `blocked`, with the reason: the tree is
   paused, or the game's clock stopped at a choice. It never waits in silence and never
   dismisses a menu. `"on_block": "wait"` waits instead, and reports `blocked` meanwhile.
@@ -275,15 +274,16 @@ sent empty, and an `Array[YourClass]` parameter not at all.
 ## Make the game drivable
 
 - Keep the state worth asserting as plain properties on named nodes, never a `_name` a script
-  may rename. The sample's scene root has `player_cell`, `lit_count` and `paused`.
+  may rename: `coins` and `on_floor` on a platformer's player, `turn` and `hand_size` on a
+  card table, `paused` on any scene root.
 - Register a `reset` command, so a sequence starts from a known state.
 - Register what the state is: `DevTools.register_snapshot(callable)`, a function that
   returns the rules state as a Dictionary, each entity under an id that stays the same from
-  run to run. Looks (a tween, a pulse) stay out. The sample: `scripts/game/dev_commands.gd`.
+  run to run. Looks (a tween, a pulse) stay out.
 - A game with pauses, menus or choices of its own counts its simulation steps and tells
   DevTools: `DevTools.register_clock(callable)`. A schedule on `game_tick` then knows when
   the game stands still. DevTools keeps no gameplay clock of its own.
-- Say what the rules did: `DevTools.trace_event("lamp_lit", {"cell": cell})`. A replay
+- Say what the rules did: `DevTools.trace_event("door_opened", {"id": door_id})`. A replay
   compares those rows too. Rules stay pure: the node that calls the rule adds the event.
 - Input arrives as `InputEventAction`: code that polls (`Input.is_action_just_pressed`) and
   code that handles events (`_unhandled_input`) both see it. Code that tests
@@ -319,8 +319,8 @@ func _on_devtools_spawn(args: Dictionary) -> Dictionary:
 - `register_handler` returns `false` in a release build and for a built-in name, so the call
   can stay in.
 - A script may name the `DevTools` autoload; `tools/typecheck.ps1` checks it like any other.
-  The sample game's `scripts/game/dev_commands.gd` looks it up
-  (`get_node_or_null("/root/DevTools")`), so the game also runs with the plugin off.
+  A script that looks it up instead (`get_node_or_null("/root/DevTools")`) also runs with
+  the plugin off.
 - Also there: `DevTools.log_event(category, message, data)`, `DevTools.is_enabled()`,
   `await DevTools.execute(action, args)`, and `register_snapshot`, `register_clock` and
   `trace_event` (Make the game drivable). Each has an `unregister_` twin where it registers.

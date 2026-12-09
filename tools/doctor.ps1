@@ -287,10 +287,16 @@ if ($null -ne $projectLines) {
 }
 
 # --- AGENTS.md ---
-# The template's AGENTS.md marks the sections that describe the sample game.
+# The kit's AGENTS.md marks the sections that are blanks for the owner to fill. A game
+# made from a kit before 0.3 has them marked (sample), with a sample game described.
 $agentsFile = Join-Path $projectRoot "AGENTS.md"
 if (Test-Path -LiteralPath $agentsFile -PathType Leaf) {
     $agentsText = "$(Get-Content -LiteralPath $agentsFile -Raw)"
+    if ($agentsText.Contains("(undecided)")) {
+        Write-Check warn ("AGENTS.md still says (undecided): the game is not decided. Fill those " +
+            "sections in, then delete the lines at its top that explain the mark") `
+            -Fix "docs/customizing-agents-md.md"
+    }
     if ($agentsText.Contains("(sample)")) {
         Write-Check warn ("AGENTS.md still says (sample): replace those sections, then delete the lines " +
             "at its top that explain the mark") -Fix "docs/customizing-agents-md.md"

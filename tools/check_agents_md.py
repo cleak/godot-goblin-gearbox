@@ -38,9 +38,11 @@ A limit of 0 is off. Not checked:
   `.venv/`, `.env`, and every top-level name the project's `.gitignore` lists.
 - What a kit tool writes on demand: `AGENTS.kit.md`, `.mcp.json`,
   `tools/kit_manifest.json`, `tools/ci/architecture_allowlist.txt`,
+  `tools/ci/architecture_modules.json`,
   `tools/ci/test_timings.json`. `--allow GLOB` (repeatable) passes one more.
-- Paths under a heading that carries `(sample)`: that section describes the kit's sample
-  game and is the owner's to replace. The last line counts what was left out.
+- Paths under a heading that carries `(undecided)`: that section is a blank the owner
+  fills, and names what the game may have, not what it has. The last line counts what was
+  left out. `(sample)`, the mark of kits before 0.3, means the same.
 
 Exit 0 clean, 1 findings, 2 usage (unknown option, no such file, unreadable file).
 Standard library only; needs nothing else from the kit.
@@ -61,8 +63,9 @@ DEFAULT_NAME = "AGENTS.md"
 MAX_BYTES = 12288
 MAX_LINES = 200
 MAX_COLUMNS = 100
-# A section under a heading with this text is the kit's sample: its paths are not findings.
-SAMPLE_MARK = "(sample)"
+# A section under a heading with one of these is a blank the owner fills: its paths are not
+# findings. The second is what kits before 0.3 wrote, when the blanks held a sample game.
+UNDECIDED_MARKS = ("(undecided)", "(sample)")
 
 # Checked even when the folder is missing: a page that names tools/x.ps1 means the kit's.
 KNOWN_ROOTS = ("tools", "docs", "addons", "test")
@@ -74,6 +77,8 @@ WRITTEN_LATER = (
     ".mcp.json",  # the owner's copy of tools/mcp/.mcp.json.example
     "tools/kit_manifest.json",  # install.ps1
     "tools/ci/architecture_allowlist.txt",  # check_architecture.py --baseline
+    # The layering rules: install.ps1 -New seeds them, and an owner writes or deletes them.
+    "tools/ci/architecture_modules.json",
     "tools/ci/test_timings.json",  # test_shards.py --write-timings
 )
 # A name with one of these endings is taken for a file of the project.
@@ -339,7 +344,7 @@ def findings_of(
     max_columns: int = MAX_COLUMNS,
 ) -> tuple[list[tuple[int, str]], int]:
     """Every finding as (line number, problem), line 0 being the page as a whole, and the
-    number of missing paths left out because they sit under a `(sample)` heading."""
+    number of missing paths left out because they sit under an `(undecided)` heading."""
     found: list[tuple[int, str]] = []
     if raw.startswith(BOM):
         found.append((1, "starts with a byte order mark: save it as UTF-8 without one"))
@@ -356,7 +361,7 @@ def findings_of(
 
     fenced = False
     pending = ""  # the backtick run of a code span still open from the line above
-    sample_level = 0  # heading level of the (sample) section the line is in; 0 outside one
+    sample_level = 0  # heading level of the undecided section the line is in; 0 outside one
     left_out = 0
     for number, line in enumerate(lines, 1):
         for column, character in enumerate(line, 1):
@@ -376,7 +381,7 @@ def findings_of(
             level = len(heading.group(1))
             if sample_level and level <= sample_level:
                 sample_level = 0
-            if SAMPLE_MARK in heading.group(2):
+            if any(mark in heading.group(2) for mark in UNDECIDED_MARKS):
                 sample_level = level
         problems: list[str] = []
         if fenced:
@@ -456,7 +461,8 @@ def main(argv: list[str] | None = None) -> int:
     if found:
         print(f"agents-md: FAILED: {len(found)} finding(s) in {shown}")
         return 1
-    note = f"; {left_out} missing path(s) under {SAMPLE_MARK} headings left out" if left_out else ""
+    mark = UNDECIDED_MARKS[0]
+    note = f"; {left_out} missing path(s) under {mark} headings left out" if left_out else ""
     print(f"agents-md: ok ({shown}: {len(raw.splitlines())} lines, {len(raw):,} bytes{note})")
     return 0
 

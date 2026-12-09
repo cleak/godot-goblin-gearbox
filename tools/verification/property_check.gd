@@ -4,14 +4,14 @@ extends RefCounted
 ##
 ##     const PropertyCheck := preload("res://tools/verification/property_check.gd")
 ##
-##     func test_no_walk_leaves_the_board() -> void:
-##         var check: PropertyCheck = PropertyCheck.new("board-walk", 1)
-##         assert_str(check.run(_any_step, _stays_inside)).is_empty()
+##     func test_<the rule that always holds>() -> void:
+##         var check: PropertyCheck = PropertyCheck.new("<property>", 1)
+##         assert_str(check.run(_any_action, _rule_holds)).is_empty()
 ##
-##     func _any_step(rng: RandomNumberGenerator) -> Variant:
+##     func _any_action(rng: RandomNumberGenerator) -> Variant:
 ##         return rng.randi_range(0, 3)
 ##
-##     func _stays_inside(actions: Array) -> String:
+##     func _rule_holds(actions: Array) -> String:
 ##         ...                                  # "" when the rule held, else what broke
 ##
 ## `run` makes `cases` lists of 1 to `max_actions` actions. Each case has a seed of its own,

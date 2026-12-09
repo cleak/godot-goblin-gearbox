@@ -69,12 +69,26 @@ def relative(path: Path, config: kit_config.KitConfig) -> str:
     return path.resolve().relative_to(config.root).as_posix()
 
 
+def is_unscanned(relative_path: str, config: kit_config.KitConfig) -> bool:
+    """Whether a project-relative path lies in a folder Godot does not scan: the rule of
+    the walk (kit_config.is_skipped_dir, without `source.exclude`), asked of a path. A
+    dot-folder by its name; a folder with a .gdignore or a project.godot of its own (a
+    nested project, a test fixture) while that folder is there."""
+    directory = config.root
+    for folder in PurePosixPath(relative_path).parts[:-1]:
+        directory = directory / folder
+        if kit_config.is_skipped_dir(directory, config, use_exclude=False):
+            return True
+    return False
+
+
 def is_authored(relative_path: str, config: kit_config.KitConfig) -> bool:
     """Whether a project-relative path sits where authored source lives, judged by its
-    name alone, so it also answers for a file that has been deleted."""
-    folders = PurePosixPath(relative_path).parts[:-1]
-    if any(folder.startswith(".") for folder in folders):
+    name and by the folders above it that are there, so it also answers for a file that
+    has been deleted."""
+    if is_unscanned(relative_path, config):
         return False
+    folders = PurePosixPath(relative_path).parts[:-1]
     folder = "/".join(folders).lower()
 
     def under(roots: Iterable[str]) -> bool:

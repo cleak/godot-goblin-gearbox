@@ -986,6 +986,53 @@ def test_source_outside_the_authored_set_widens_and_included_source_does_not(
     assert mine.widened_by == "" and mine.suites == {"res://test/unit/test_tool.gd": 1}
 
 
+def test_a_change_in_a_folder_godot_does_not_scan_selects_and_widens_nothing(
+    tmp_path: Path,
+) -> None:
+    """A folder with a .gdignore, and a project of its own inside this one (a fixture):
+    Godot registers no class from either, so no suite of this project names what they
+    hold. Their scripts are no source of this project, as a dot-folder's are not."""
+    always = ["res://test/unit/test_rules_hold.gd"]
+    _project(
+        tmp_path,
+        {
+            "scripts/a.gd": "class_name A\nextends RefCounted\n",
+            "test/unit/test_a.gd": SUITE + "var a := A.new()\n",
+            "test/unit/test_rules_hold.gd": SUITE,
+            "test/unit/test_nested.gd": SUITE + 'const DIR := "res://nested/"\n',
+            "tools/fixtures/.gdignore": "",
+            "tools/fixtures/game/project.godot": "[application]\n",
+            "tools/fixtures/game/scripts/a.gd": "class_name A\nextends RefCounted\n",
+            "tools/fixtures/game/test/unit/test_a.gd": SUITE + "var a := A.new()\n",
+            "nested/project.godot": "[application]\n",
+            "nested/scripts/b.gd": "class_name B\nextends RefCounted\n",
+        },
+    )
+    config = select_suites.kit_config.load(tmp_path)
+    unscanned = (
+        "tools/fixtures/game/scripts/a.gd",
+        "tools/fixtures/game/test/unit/test_a.gd",
+        "tools/fixtures/game/main.tscn",
+        "tools/fixtures/game/scripts/gone.gd",
+        # The settings of the project inside are not this project's.
+        "tools/fixtures/game/project.godot",
+    )
+    for changed in unscanned:
+        assert not select_suites.is_source(changed, config), changed
+        selection = select_suites.select(tmp_path, [changed], always=always)
+        # Not the always-run suites, which join a change to this project's source.
+        assert (selection.widened_by, selection.suites) == ("", {}), changed
+        assert selection.ignored == [changed]
+    # What such a folder holds is data to this project: a suite that names the folder is
+    # selected by a change in it, as by any other file it reads.
+    assert not select_suites.is_source("nested/scripts/b.gd", config)
+    nested = select_suites.select(tmp_path, ["nested/scripts/b.gd"], always=always)
+    assert (nested.widened_by, nested.suites) == ("", {"res://test/unit/test_nested.gd": 1})
+    # This project's own script of the same name is traced as before.
+    own = select_suites.select(tmp_path, ["scripts/a.gd"], always=always).suites
+    assert own == {"res://test/unit/test_a.gd": 1, "res://test/unit/test_rules_hold.gd": 0}
+
+
 def test_suites_are_found_even_when_kit_json_excludes_the_test_folder(tmp_path: Path) -> None:
     kit = {"source": {"exclude": ["specs"]}, "tests": {"root": "specs"}}
     _project(

@@ -244,8 +244,21 @@ read and where the input for the next step is sent.
 
 ## Tick schedules and traces
 
-A schedule file for `devtools.py input schedule <file>`; the sample's is
-`test/sequences/lamp.schedule.json`.
+A schedule file for `devtools.py input schedule <file>`. Its shape, with your game's names
+in the angle brackets:
+
+```json
+{
+  "clock": "active_tick",
+  "fixture": [{"action": "<your reset command>"}],
+  "events": [
+    {"tick": 1, "action": "<action>", "pressed": true},
+    {"tick": 2, "action": "<action>", "pressed": false}
+  ],
+  "checkpoints": [0, 1, 2],
+  "capture": {"nodes": [{"node": ".", "properties": ["<property>"]}]}
+}
+```
 
 | Key | Holds |
 |---|---|

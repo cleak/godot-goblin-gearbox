@@ -181,7 +181,7 @@ def test_a_project_without_a_main_scene_starts_no_game(tmp_path: Path) -> None:
         assert refused.returncode == 1, refused.stdout + refused.stderr
         said = refused.stdout.strip().splitlines()
         assert len(said) == 1 and said[0].startswith("godot.ps1: no main scene: "), refused.stdout
-        assert "application/run/main_scene" in said[0] and "res://main.tscn" in said[0]
+        assert "application/run/main_scene" in said[0] and "res://<scene>.tscn" in said[0]
         assert refused.stderr.strip() == "" and _log(log) == []
 
     # Anything but the game is Godot's to answer: the editor, a script, a scene, an import,

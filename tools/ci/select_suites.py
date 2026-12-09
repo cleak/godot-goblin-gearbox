@@ -174,7 +174,9 @@ def select(
     selection = Selection(changed=changed)
     for path in selection.changed:
         untraceable = path.lower().endswith(SOURCE_SUFFIXES) and not is_source(path, config)
+        # A dot-name, or a folder Godot does not scan: nothing of this project names it.
         hidden = any(part.startswith(".") for part in Path(path).parts)
+        hidden = hidden or project_refs.is_unscanned(path, config)
         if path in WIDENING_FILES or (untraceable and not hidden):
             selection.widened_by = path
             return selection

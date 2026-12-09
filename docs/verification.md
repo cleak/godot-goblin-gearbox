@@ -11,7 +11,7 @@ Commands, fields and schemas: [verification-tools.md](verification-tools.md). Wh
 ## The loop
 
 ```sh
-uv run python tools/verify.py plan --task spec/current.md
+uv run python tools/verify.py plan --task <task file>
 uv run python tools/verify.py red --requirement <id> --test <tests>/unit/test_<name>.gd::test_<what>
 uv run python tools/verify.py run --changed
 uv run python tools/verify.py mutate --changed
@@ -38,8 +38,21 @@ branch. Verification needs git: without a parent the gates that compare two revi
 
 ## The registry
 
-`spec/requirements.json` is the project's own file. It maps each released rule to the tests
-that check it. The sample game's is the pattern.
+`spec/requirements.json` is the project's own file, not the kit's. It maps each released
+rule to the tests that check it. Its shape, with your own names in the angle brackets:
+
+```json
+{
+  "schema_version": 1, "phase": "P01", "task": "<task file>",
+  "change": {"classification": "behavior", "reason": "<what this change is>"},
+  "requirements": [
+    {"id": "P01-R01", "text": "<one observable sentence>", "status": "active",
+     "source": "<task file>", "evidence": "red_green",
+     "tests": ["<tests>/unit/test_<name>.gd::test_<what>"],
+     "scenarios": ["<tests>/sequences/<name>.json"]}
+  ]
+}
+```
 
 | Field | Holds |
 |---|---|
@@ -135,10 +148,11 @@ the developer's own files, so an operator checks that claim against the commits.
 A test of behaviour the parent already has passes there, and should. Its evidence is
 `sensitivity`: a mutant that it kills.
 
-A mutant is one patch to one script, written down in `<tests>/mutations/`. The sample's:
-`test/mutations/board.json`. `mutate` copies the candidate, proves the copy green, applies
-one mutant at a time, runs the tests, and puts the original back. The working tree and the
-tests are never touched.
+A mutant is one patch to one script, written down in `<tests>/mutations/<name>.json`: the
+text to find, the text that breaks one rule, and the kind of fault
+(`"find": "\tscore += 1\n", "replace": "\tscore += 0\n", "fault": "accounting"`). `mutate`
+copies the candidate, proves the copy green, applies one mutant at a time, runs the tests,
+and puts the original back. The working tree and the tests are never touched.
 
 | Outcome | Means |
 |---|---|
@@ -159,9 +173,9 @@ Existing mutant files are append-only. Add mutants; an edit or a removal needs t
 
 ## Properties
 
-A property test checks a rule against many generated action lists:
-`tools/verification/property_check.gd`, and for the sample
-`test/property/test_board_properties.gd`.
+A property test checks a rule against many generated action lists. It is a test of your
+own that uses `tools/verification/property_check.gd`; the registry names it under
+`properties`.
 
 - Seeded and bounded. The seed, the generator version, the case count and the longest list
   are in the log, and a failure comes back as the shortest list found.
