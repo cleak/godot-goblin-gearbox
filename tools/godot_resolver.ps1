@@ -457,7 +457,7 @@ function Get-KitMainSceneProblem {
     if (Get-KitMainScene -ProjectRoot $ProjectRoot) { return "" }
     return "no main scene: project.godot sets no application/run/main_scene, so there is no game to run. " +
         "Set it in the editor (Project Settings > Application > Run > Main Scene), " +
-        "or name a scene: pwsh ./tools/godot.ps1 res://main.tscn"
+        "or name a scene: pwsh ./tools/godot.ps1 res://<scene>.tscn"
 }
 
 function Test-KitGuiSubsystem {

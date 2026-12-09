@@ -461,7 +461,24 @@ def test_devtools_autoload_may_be_stored_as_a_uid(tmp_path: Path) -> None:
     assert other.returncode == 1 and "[FAIL] DevTools autoload is not registered" in other.stdout
 
 
-def test_sample_sections_in_agents_md_are_a_warning(tmp_path: Path) -> None:
+def test_undecided_sections_in_agents_md_are_a_warning(tmp_path: Path) -> None:
+    root, env = _ready_project(tmp_path)
+    write(root / "AGENTS.md", "# AGENTS.md\n\n## Mission (undecided)\n\nNot decided.\n")
+    result = run_tool(root, "doctor.ps1", env=env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    warned = (
+        "[warn] AGENTS.md still says (undecided): the game is not decided. Fill those "
+        "sections in, then delete the lines at its top that explain the mark\n"
+        "       fix: docs/customizing-agents-md.md"
+    )
+    assert warned in result.stdout and "1 warning(s), 0 failed" in result.stdout
+
+    write(root / "AGENTS.md", "# AGENTS.md\n\n## Mission\n\nA game of my own.\n")
+    edited = run_tool(root, "doctor.ps1", env=env)
+    assert edited.returncode == 0 and "[warn]" not in edited.stdout, edited.stdout
+
+
+def test_sample_sections_of_an_older_kit_are_still_a_warning(tmp_path: Path) -> None:
     root, env = _ready_project(tmp_path)
     write(root / "AGENTS.md", "# AGENTS.md\n\n## Mission (sample)\n\nA lamp game.\n")
     result = run_tool(root, "doctor.ps1", env=env)

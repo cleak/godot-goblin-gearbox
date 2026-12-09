@@ -1,0 +1,24 @@
+[gd_scene format=3 uid="uid://dtqxcpkffmbiw"]
+
+[ext_resource type="Script" uid="uid://cx717aeh86pdj" path="res://test/kit/devtools/probe_scene.gd" id="1_probe"]
+
+[node name="Probe" type="Node2D"]
+script = ExtResource("1_probe")
+status_path = NodePath("Hud/Status")
+
+[node name="Mark" type="Polygon2D" parent="."]
+color = Color(0.29, 0.73, 0.98, 1)
+polygon = PackedVector2Array(-13, -13, 13, -13, 13, 13, -13, 13)
+
+[node name="Tick" type="Timer" parent="."]
+
+[node name="Hud" type="CanvasLayer" parent="."]
+
+[node name="Status" type="Label" parent="Hud"]
+offset_left = 24.0
+offset_top = 16.0
+offset_right = 624.0
+offset_bottom = 48.0
+text = "Probe"
+
+[connection signal="timeout" from="Tick" to="." method="_on_tick_timeout"]

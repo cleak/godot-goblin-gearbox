@@ -8,7 +8,7 @@ Every row was reproduced on Godot 4.7.2 with the kit's strict warnings. Proof:
 | Mark | How |
 |---|---|
 | `4.7.2` | A script run on Godot 4.7.2 stable, headless |
-| `kit` | The kit's own command, run on the sample game with the defect seeded |
+| `kit` | The kit's own command, run on a small test game with the defect seeded |
 | `shell` | PowerShell 7.6 and Git Bash on Windows 11 |
 | `linux` | The kit's own command on Ubuntu 24.04 without a display, PowerShell 7.6 and bash |
 
@@ -79,7 +79,7 @@ No gate reports these unless the row says so.
 |---|---|---|---|
 | `The local variable "before" is shadowing an already-declared function ... in the base class "GdUnitTestSuite"` | `before`, `after`, `before_test` and `after_test` are the suite's hooks. The suite does not parse | Rename the local: `count_before` | `kit` |
 | gdUnit4 says `No test cases found` and exits 0 | The path held no suite with a test: a wrong path, a suite without `test_` functions, a script that does not extend `GdUnitTestSuite`. (A suite that does not parse exits 105) | Run tests through `tools/test.ps1` or `tools/test_shards.py`: both exit 1 on either | `kit` |
-| `Expecting: 'Lamps 0/3   Moves 1/1' but was 'LPampus 0/3   Moves 1/1d'` | gdUnit4 prints a character diff of the two strings, its colours lost: the `but was` text is not the value (here `Paused`) | Print the value, or assert a shorter fact (a bool, an int) beside the string | `kit` |
+| `Expecting: 'Score 10' but was 'Score 102'` | gdUnit4 prints a character diff of the two strings, its colours lost: the letters of the expected string stand among those of the actual one, so the `but was` text is not the value (here `Score 12`) | Print the value, or assert a shorter fact (a bool, an int) beside the string | `4.7.2`, `kit` |
 | `a gdUnit4 suite outside tests.root 'test' never runs` from `lint_tests.ps1` | The runners start gdUnit4 on `tests.root` alone | Move the suite there, or set `tests.root` in `kit.json` | `kit` |
 | A simulated press never reaches `_input()` | `Input.action_press()` sets the action's state. It sends no event: polling sees it, event handlers do not | Send an `InputEventAction` through `Input.parse_input_event()`: both see it | `4.7.2` |
 | One simulated press acts on two instances of a scene in one test | `Input` is one for the whole process: each instance that polls it in `_process` (`Input.is_action_just_pressed()`) sees the same press | Free the instance not under test, or set its `process_mode = Node.PROCESS_MODE_DISABLED` | `4.7.2` |
@@ -96,9 +96,8 @@ No gate reports these unless the row says so.
 | `No response: the game did not answer within 60s ... If it was started, its output says why` from `wait` | The game died at start, or is still starting: `wait` cannot tell and runs its whole timeout | Read the game's output: `artifacts/game.log` when the launch line sent it there | `linux` |
 | `Refused: set_state needs the project setting devtools/allow_mutation=true` | Mutation is off, as shipped | Drive the game through input and its own commands. The owner turns mutation on, not an agent | `kit` |
 | `Nothing to capture: this run renders no frames (headless)` | A screenshot from a headless run | Start the game with a window. Linux without a display: `xvfb-run -a pwsh ./tools/godot.ps1` | `kit`, `linux` |
-| `Sequence <id> failed at step 1 of 3 (counted from 0): Assertion failed: .:lit_count is 0, expected 5` and exit 1 | A sequence step failed: the second of three. Held actions are released for you | Fix the game or the expectation; the message names node and property | `kit` |
+| `Sequence <id> failed at step 1 of 3 (counted from 0): Assertion failed: .:<property> is 0, expected 5` and exit 1 | A sequence step failed: the second of three. Held actions are released for you | Fix the game or the expectation; the message names node and property | `kit` |
 | `Unknown action: <name>. List them: devtools.py input list` | No such input action in `project.godot` | `uv run python tools/devtools.py input list` | `kit` |
-| `test_the_sample_sequence_passes_against_the_sample_game` fails in the `pytest` gate with `assert <n> == <m>` | The kit's test plays `test/sequences/smoke.json` headless, and wants its first `screenshot` step to be its last step. It copies only `project.godot`, `main.tscn`, `icon.svg`, `icon.svg.import`, `scripts/` and `addons/agent_devtools/`, so a game that loads other files fails it too | One capture in `smoke.json`, at its end; the rest in a sequence of their own: [devtools.md](devtools.md#sequences). A game that loads other files, the owner's call: add their folder to `SAMPLE_FOLDERS` in `tools/tests/_running_game.py` (`SAMPLE_FILES` makes no folder), or drop the kit's tests, `tools/tests/` and `test/kit/`: `pwsh ./tools/new_game.ps1 -Title "<the game's title>" -RemoveKitTests` | `kit` |
 | `[OK] Scenes valid`, yet the game is broken | A scene is valid when its own scripts attach. A script it uses by `class_name` did not compile | Read the line printed with it, `Warning: the game has logged 6 error(s) since it started`, then `uv run python tools/devtools.py logs --category error` | `kit` |
 | `pwsh ./tools/godot.ps1` never returns | It waits for the game to exit | Start it as its own process: [devtools.md](devtools.md) | `kit` |
 | A visual diff fails with `"error": "noise_mask_too_large"` | The `--noise` captures were made on another system than the baseline. Windows and Linux under Xvfb render four pixels in five a few levels apart, and any difference at all is noise: `"noise_fraction": 0.83` | Take the `--noise` captures on the system that made the baseline. Without `--noise` a capture from the other system passes the default limits | `linux` |

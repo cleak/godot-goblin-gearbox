@@ -8,6 +8,8 @@ const ErrorLog := preload("res://addons/agent_devtools/dev_tools_errors.gd")
 const Mailbox := preload("res://addons/agent_devtools/dev_tools_mailbox.gd")
 ## Physics ticks a test waits for the mailbox thread before it gives up (5 seconds).
 const MAILBOX_TICKS_MAX: int = 300
+## A scene of this project with nothing wrong in it: the kit's root holds no game.
+const PROBE_SCENE: String = "res://test/kit/devtools/probe_scene.tscn"
 
 
 class Sample:
@@ -192,7 +194,7 @@ func test_scene_tree_describes_the_current_scene() -> void:
 
 func test_scene_list_holds_the_project_scenes_and_no_third_party_ones() -> void:
 	var scenes: PackedStringArray = DevToolsScript.scene_paths()
-	assert_bool(scenes.has("res://main.tscn")).is_true()
+	assert_bool(scenes.has(PROBE_SCENE)).is_true()
 	for scene_path: String in scenes:
 		assert_bool(FileAccess.file_exists(scene_path)).is_true()
 		assert_bool(scene_path.begins_with("res://addons/gdUnit4")).is_false()
@@ -206,7 +208,7 @@ func test_validate_commands_report_scenes() -> void:
 	assert_str(str(all["message"])).is_equal(
 		"Scenes valid: %d checked, 0 errors, 0 warnings" % total
 	)
-	var one: Dictionary = await _dev_tools.execute("validate_scene", {"path": "res://main.tscn"})
+	var one: Dictionary = await _dev_tools.execute("validate_scene", {"path": PROBE_SCENE})
 	assert_bool(one["success"]).is_true()
 	assert_that(one["data"]["issues"]).is_equal({})
 	var missing: Dictionary = await _dev_tools.execute(

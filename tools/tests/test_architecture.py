@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from _sample_game import SAMPLE_GAME
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
@@ -86,8 +87,8 @@ def test_a_clean_tree_passes(tmp_path: Path, capsys) -> None:
     assert capsys.readouterr().out.strip() == "architecture: ok"
 
 
-def test_the_kits_own_manifest_is_well_formed() -> None:
-    manifest = arch.load_manifest(TOOLS.parent / arch.MANIFEST)
+def test_the_sample_games_manifest_and_the_kits_node_classes_are_well_formed() -> None:
+    manifest = arch.load_manifest(SAMPLE_GAME / arch.MANIFEST)
     assert manifest["modules"]["core"] == {
         "globs": [("scripts/core/**", False)],
         "may_depend": [],

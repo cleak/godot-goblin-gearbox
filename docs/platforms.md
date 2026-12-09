@@ -325,8 +325,9 @@ passed in, or a fact read from documentation or source.
 
 ## Check a Mac in ten minutes
 
-Not run. In Terminal (zsh), with PowerShell 7.2 or newer, uv and git installed. Keep the
-game's window uncovered until the last step.
+Not run. In Terminal (zsh), with PowerShell 7.2 or newer, uv and git installed. It checks
+the kit in its own repository, which holds no game: the window is a scene of the kit's own
+tests. Keep that window uncovered until the last step.
 
 ```bash
 sw_vers; uname -m; pwsh --version; uv --version; git --version; xcode-select -p
@@ -338,10 +339,10 @@ pwsh ./tools/check.ps1 2>&1 | tee check.log
 uv run python tools/test_shards.py --all 2>&1 | tee shards.log
 export GODOT_AGENT_SESSION=mac-1
 mkdir -p artifacts
-pwsh ./tools/godot.ps1 > artifacts/game.log 2>&1 < /dev/null &
+pwsh ./tools/godot.ps1 res://test/kit/devtools/probe_scene.tscn > artifacts/game.log 2>&1 < /dev/null &
 uv run python tools/devtools.py wait
 uv run python tools/devtools.py ping
-uv run python tools/devtools.py input sequence test/sequences/smoke.json
+uv run python tools/devtools.py screenshot --filename mac.png
 uv run python tools/devtools.py performance
 ```
 
@@ -356,6 +357,6 @@ Then three things by hand:
 
 Send back, as an issue: the first line's output, `setup.log`, the `codesign` and `xattr`
 lines, `check.log`, `shards.log`, the `artifacts/` folder (each gate's log, the game's
-output), what `wait`, `ping`, the sequence, `performance` and the three steps printed, which
-window was in front when the game started, and the screenshot the sequence saved. A red
-gate is as useful as a green one.
+output), what `wait`, `ping`, `screenshot`, `performance` and the three steps printed, which
+window was in front when the scene started, and the screenshot. A red gate is as useful as a
+green one.

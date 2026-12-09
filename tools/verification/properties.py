@@ -4,7 +4,7 @@ A property test is a gdUnit4 test that calls tools/verification/property_check.g
 generated action lists, one rule that must hold for each. Every call appends one row to
 a file in the folder $VERIFY_PROPERTY_LOG_DIR names:
 
-    {"schema_version": 1, "id": "board-walk", "generator_version": 1, "seed": 20261129,
+    {"schema_version": 1, "id": "<property>", "generator_version": 1, "seed": 20261129,
      "cases": 200, "max_actions": 40, "actions_run": 4087, "outcome": "passed",
      "failing_case": -1, "failing_actions": 0, "minimized": [], "failure": "",
      "engine": "4.7.2-stable (official)"}

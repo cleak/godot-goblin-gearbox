@@ -1,4 +1,5 @@
-# Names the game: the first step after copying this template.
+# Names the game, or renames it. A new project takes its name from the -Title
+# of install.ps1 -New.
 #
 # Updates project.godot (works from any working directory):
 #   config/name         the window and project title
@@ -14,7 +15,8 @@
 #
 # -RemoveKitTests also deletes the kit's own tests, tools/tests/ (pytest) and
 # test/kit/ (gdUnit4), and nothing else: they test the kit's tools, not your
-# game. The sample game's tests in test/unit/ stay.
+# game. Your game's own tests stay. Only a copy of the kit's repository holds
+# the two folders: install.ps1 installs neither.
 #
 # Usage:
 #   pwsh ./tools/new_game.ps1 -Title "<Title>"
@@ -86,7 +88,7 @@ if ($Blurb) {
 [System.IO.File]::WriteAllText($projectFile, $project, $utf8NoBom)
 Write-Host "  [ok] project.godot" -ForegroundColor Green
 if (-not $Blurb) {
-    # Left as it was, and in a copy of the template that is the template's own.
+    # Left as it was: it may still describe another game, or the kit.
     $kept = [regex]::Match($project, '(?m)^config/description="(.*)"(?=\r?$)').Groups[1].Value
     if ($kept) {
         Write-Host "  config/description still says `"$kept`"; -Blurb `"...`" replaces it." -ForegroundColor Yellow

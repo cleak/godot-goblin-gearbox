@@ -39,7 +39,7 @@ import subprocess
 import sys
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -174,8 +174,13 @@ def select(
     selection = Selection(changed=changed)
     for path in selection.changed:
         untraceable = path.lower().endswith(SOURCE_SUFFIXES) and not is_source(path, config)
+        # A dot-name, or a folder Godot does not scan: nothing of this project names it.
         hidden = any(part.startswith(".") for part in Path(path).parts)
-        if path in WIDENING_FILES or (untraceable and not hidden):
+        hidden = hidden or project_refs.is_unscanned(path, config)
+        if path in WIDENING_FILES or _moves_the_scan(path, config):
+            selection.widened_by = path
+            return selection
+        if untraceable and not hidden:
             selection.widened_by = path
             return selection
     if graph is None:
@@ -206,6 +211,22 @@ def _owner(path: str) -> str:
         if path.endswith(sidecar):
             return path.removesuffix(sidecar)
     return path
+
+
+def _moves_the_scan(path: str, config: kit_config.KitConfig) -> bool:
+    """Whether `path` is a file that decides what Godot scans: a .gdignore, or the
+    project.godot of a project inside this one, in a place Godot scanned until now.
+    Added, edited or removed, it can take scripts out of the project or bring them in
+    (a deleted script beside a new .gdignore, with its class still in use): nothing
+    here can say which suites that reaches, so the caller runs them all."""
+    place = PurePosixPath(path)
+    if place.name not in (".gdignore", "project.godot") or len(place.parts) < 2:
+        return False
+    if any(part.startswith(".") for part in place.parts[:-1]):
+        return False  # a tool's own dot-folder was never scanned
+    # The folders above the one it lies in: inside a place Godot skips anyway (a fixture
+    # under a .gdignore), it changes nothing of this project.
+    return not project_refs.is_unscanned(place.parent.as_posix(), config)
 
 
 def _removed(

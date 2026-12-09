@@ -1,9 +1,10 @@
 """tools/verification against a real Godot: a red on the parent revision, mutants in a
 copy, and what tools/check.ps1 hands the verdict.
 
-One copy of the kit's sample game, committed once, is the parent revision of every test
-here. The candidate adds a rule ("a move is one cell") the way a change would: a test, the
-code, and beside them a test that cannot load against the old code.
+One copy of the kit with the sample game (_sample_game.py), committed once, is the parent
+revision of every test here. The candidate adds a rule ("a move is one cell") the way a
+change would: a test, the code, and beside them a test that cannot load against the old
+code.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from pathlib import Path
 
 import pytest
 from _gate_fixtures import NEEDS_PWSH, REPO, clean_env, real_godot
+from _sample_game import sample_project
 from test_check_gate import _project as stub_project
 
 TOOLS = Path(__file__).resolve().parents[1]
@@ -25,7 +27,8 @@ import test_shards  # noqa: E402
 import verify  # noqa: E402
 from verification import mutation, red_green, runner  # noqa: E402
 
-LEFT_OUT = ("docs/", "tools/tests/", ".github/", ".claude/", "spec/", "test/kit/")
+# Besides the kit's own tests, which a copy of the sample game never holds.
+LEFT_OUT = ("docs/", ".github/", ".claude/", "spec/")
 ONE_CELL_RULE = "\tif absi(direction.x) + absi(direction.y) != 1:\n\t\treturn false\n"
 ONE_CELL_TEST = """extends GdUnitTestSuite
 ## A move is one cell.
@@ -71,8 +74,7 @@ def game(tmp_path_factory: pytest.TempPathFactory) -> dict:
     if godot is None:
         pytest.skip("no Godot resolves here: run tools/install_godot.ps1 or set GODOT_BIN")
     root = tmp_path_factory.mktemp("verify") / "game"
-    files = [name for name in runner.source_files(REPO) if not name.startswith(LEFT_OUT)]
-    runner.copy_candidate(REPO, files, root)
+    sample_project(root, LEFT_OUT)
     (root / ".gitattributes").write_text("* text=auto eol=lf\n", encoding="utf-8")
     _git(root, "init", "--quiet", "--initial-branch=main")
     _git(root, "add", "-A")

@@ -124,11 +124,12 @@ fails when `git status --porcelain` lists anything: a check without `-Fix` write
 tracks, so a changed file or a new one that is not ignored (a script's `.uid` the import wrote
 and nobody committed) would be green on your machine and broken in every fresh clone.
 
-Cost on the sample game: about three and a half minutes for a full run. Windows, 32
-threads: 210 to 230 s. Linux, 16 cores: about 220 s. A machine busy with other work took
-four to seven minutes. All but 13 to 21 s of it is `pytest` on four workers. `-Changed` leaves `pytest`
-out while you work on the game: 13 to 17 s on Windows, 10 to 13 s on Linux. After
-`new_game.ps1 -RemoveKitTests` a full run is 11 to 15 s. GitHub's hosted Windows runner is
+Cost. A project has no `pytest` to run: the kit's own tests are not installed. A full run on
+a small game, 15 test cases, took 11 to 15 s. In the kit's own repository
+`pytest` on four workers is nearly all of a full run: about three and a half minutes
+(Windows, 32 threads: 210 to 230 s; Linux, 16 cores: about 220 s; a machine busy with other
+work took four to seven minutes). `-Changed` leaves `pytest` out there unless a kit file
+changed: 13 to 17 s on Windows, 10 to 13 s on Linux. GitHub's hosted Windows runner is
 slower: 1,026 s for a full run, 934 s of it `pytest`, measured with three quarters of today's
 Python tests. The hosted Linux runner was not measured.
 
@@ -139,8 +140,9 @@ Python tests. The hosted Linux runner was not measured.
 | `pwsh ./tools/setup.ps1` | `uv sync`, finds Godot, first import, then `doctor.ps1`. `-InstallGodot` downloads the pinned Godot when none is found. `-PreCommit` installs the gdlint and gdformat git hooks. Safe to run again | 0 ready, 1 a step failed or doctor found a problem |
 | `pwsh ./tools/doctor.ps1` | One line per prerequisite, `[ok]`, `[FAIL]` or `[warn]`, with a `fix:` line under each problem | 0 nothing required is missing, 1 a `[FAIL]` |
 | `pwsh ./tools/install_godot.ps1` | Downloads this machine's build of `kit.json` `godot.version` (Windows x86_64, Linux x86_64 or arm64, macOS universal) into `.tools/godot/`, checks its SHA-512 against `kit.json` before anything is unpacked, makes the program executable on Linux and macOS, and runs its `--version`. `-Force` installs again. `-Source <url or zip>` takes it from elsewhere. `-SkipChecksum` installs unverified. `-Platform`, `-Architecture`: another system's download; it must still run here | 0 installed or already there, 1 refused or failed |
-| `pwsh ./tools/new_game.ps1 -Title "<Title>"` | Sets `config/name` in `project.godot`, and `config/description` with `-Blurb "..."`; without it, it prints the description that stays. `-RemoveKitTests` deletes the kit's own tests: `tools/tests/` and `test/kit/` | 0, or 1 with one line |
-| `pwsh ./install.ps1 -Target <project>` | Puts the kit into an existing Godot project, or updates it there. See below | 0 done or nothing to do, 1 refused |
+| `pwsh ./tools/new_game.ps1 -Title "<Title>"` | Names the game, or renames it: sets `config/name` in `project.godot`, and `config/description` with `-Blurb "..."`; without it, it prints the description that stays. `-RemoveKitTests` deletes the kit's own tests, `tools/tests/` and `test/kit/`, where a project has them: `install.ps1` installs neither | 0, or 1 with one line |
+| `pwsh ./install.ps1 -New <folder>` | Makes a new, empty Godot project with the kit in it. See below | 0 done, 1 refused |
+| `pwsh ./install.ps1 -Target <folder>` | Puts the kit into an existing Godot project, or updates it there. See below | 0 done or nothing to do, 1 refused |
 
 `doctor.ps1` requires: PowerShell (7.0 or newer on Windows, 7.2 or newer on Linux and macOS),
 `kit.json`, `project.godot`, the strict `[debug]` warnings, Godot 4.7 (standard build),
@@ -149,7 +151,8 @@ GDScript warnings reaching every `source.include` folder, `uv`, gdlint and gdfor
 as `uid://`), a fresh class cache. It warns about: no git (on macOS also Apple's placeholder
 for it, `/usr/bin/git` without the Command Line Tools; not run), no DevTools addon, a Godot patch
 other than the pinned one, on Windows a lone windowed Godot `.exe`, an `AGENTS.md` that
-still says `(sample)` or has no `# Kit` part beside an `AGENTS.kit.md`, and
+still says `(undecided)` (or `(sample)`, an older kit's mark for the same) or has no `# Kit`
+part beside an `AGENTS.kit.md`, and
 `devtools/allow_mutation=true` in `project.godot`. With `gdscript.strict` set to `false` in
 `kit.json` the two strict-warning checks warn too.
 
@@ -175,14 +178,42 @@ start empty under the new name.
 ### install.ps1
 
 ```sh
+pwsh ./install.ps1
+pwsh ./install.ps1 -New ../my-game -Title "<Title>"
 pwsh ./install.ps1 -Target ../my-game -DryRun
 pwsh ./install.ps1 -Target ../my-game
 pwsh ./install.ps1 -Target ../my-game -StrictWarnings
 ```
 
-Run it from a clone of the kit. `-DryRun` prints the plan and writes nothing. Commit the
-game first: without git there is no undo. The same command updates the kit later. `Get-Help ./install.ps1 -Full`, in pwsh, prints these
-rules. Windows and Linux; written for macOS and never run there.
+Run it from a clone of the kit. The kit is not a project to build a game in: the installer
+puts it into one.
+
+| Command | Does |
+|---|---|
+| `pwsh ./install.ps1` | Asks which of the two below, then for the folder, and for a title when the project is new. Where nobody can answer (input redirected, or a PowerShell started with `-NonInteractive`) it asks nothing: it prints the two forms and exits 1 |
+| `pwsh ./install.ps1 -New <folder> [-Title "<Title>"] [-DryRun]` | Makes the folder and a Godot 4.7 project with no game in it, then installs the kit into it by the rules below |
+| `pwsh ./install.ps1 -Target <folder> [-DryRun] [-StrictWarnings] [-Force]` | Puts the kit into an existing Godot project. Run again from a newer kit, it updates the kit there: also in a project `-New` made |
+
+`-DryRun` prints the plan and writes nothing: with `-New`, not the folder either. Before
+`-Target`, commit the game: without git there is no undo. `Get-Help ./install.ps1 -Full`, in
+pwsh, prints these rules. Windows and Linux; written for macOS and never run there.
+
+What `-New` does beside the install:
+
+| What | Rule |
+|---|---|
+| The folder | One that is not there yet, or an empty one. A repository cloned before it held anything counts as empty: its `.git` stays and the project becomes its root. Refused, one line, exit 1, nothing written: a folder that holds anything (one with a Godot project in it is for `-Target`), a file, the kit itself or a folder inside it |
+| `project.godot` | A Forward+ project for the kit's Godot: `config/name`, the features and the icon. No main scene, no input action |
+| The name | `-Title`, or the folder's name. A title with a line break or a control character is refused. `-Title` goes with `-New` only, and `-New` not with `-Target` |
+| The icon | The kit's `icon.svg` |
+| The strict type check | On from the start, as with `-StrictWarnings` |
+| `tools/ci/architecture_modules.json` | Written once: the default layers with every glob optional, so the `architecture` gate is on and passes while there is no script ([architecture.md](architecture.md)). Yours from then on: no later run rewrites it or brings it back. `-Target` never writes one |
+| git | `git init` on branch `main`, with no commit. Not when the folder is inside a repository, and not without git on `PATH`: a line says which |
+| A run that stopped halfway | Not finished by running `-New` again, which takes no folder that holds anything: the line says to empty the folder first |
+
+It ends with what to do next, in the new project: `pwsh ./tools/setup.ps1 -InstallGodot`,
+`pwsh ./tools/check.ps1`, the sections of `AGENTS.md` marked `(undecided)`
+([customizing-agents-md.md](customizing-agents-md.md)), the first commit.
 
 No file of the project is written in place. Each is written beside its place under a
 temporary name, `.<name>.kit-new` (`.gitignore.kit-new` for a name that starts with a dot),
@@ -200,7 +231,7 @@ them, and does not say `Up to date`:
 |---|---|
 | Kit files: `tools/`, `addons/agent_devtools/` | Copied, and updated on a later run. A file the kit no longer ships is removed, unless you changed it. Not copied, and never removed: the kit's own tests (`tools/tests/`, `test/kit/`) and one project's data under `tools/ci/` (the layer manifest, allowlists, test timings, suite lists) |
 | `addons/gdUnit4/` | Copied only when the project has none, whole or not at all: after an interrupted run there is no `addons/gdUnit4/`, and the next run finishes the job |
-| `kit.json` | Written when absent, with the kit's pins, `source.include` empty, `tests.root` the first of `test`, `tests`, `spec` that holds a suite, in your folder's own spelling (`Tests/` gives `Tests`), and `gdscript.strict` `false`. Never updated: take a newer kit's Godot and gdUnit4 pins by hand |
+| `kit.json` | Written when absent, with the kit's pins, `source.include` empty, `tests.root` the first of `test`, `tests`, `spec` that holds a suite, in your folder's own spelling (`Tests/` gives `Tests`), and `gdscript.strict` `false` (`true` with `-StrictWarnings` or `-New`). Never updated: take a newer kit's Godot and gdUnit4 pins by hand |
 | `-StrictWarnings` | Sets the 16 strict `[debug]` warnings in `project.godot` to error and prints each value it replaced. A `kit.json` it writes gets `gdscript.strict` `true`; in one you already have, set it yourself |
 | `AGENTS.md` | Written when absent. Yours is never touched; the kit's lands beside it as `AGENTS.kit.md`: [customizing-agents-md.md](customizing-agents-md.md) |
 | Starter files: `CLAUDE.md`, `.claude/settings.json`, `.github/copilot-instructions.md`, `.gdlintrc`, `.editorconfig`, `.gitattributes`, `.pre-commit-config.yaml`, `.python-version`, `pyproject.toml` with `uv.lock`, the CI workflow, the pages of `docs/` | Written where the project has no such file. A later run updates one you have not changed (`~`); one you changed is kept, and named once when the kit's copy changed (`!`); one you deleted stays deleted. One the kit no longer ships stays and is yours (`!`, once). A file that was yours from the start is kept, also when it has the kit's text, and listed (`=`) on a dry run and a first install |
@@ -222,6 +253,7 @@ removed as the kit's. Let only the installer change it. It is the same on every 
 | `seeded` | The starter files, each with the hash of the kit's copy it was last compared with. No hash: the kit no longer ships it |
 | `wrote.kit_json`, `wrote.gdunit4` | `true` when the installer wrote `kit.json`, copied `addons/gdUnit4/` |
 | `wrote.starter_test` | The starter test it wrote |
+| `wrote.architecture_modules` | In a project `-New` made: the layer manifest it wrote |
 | `wrote.gitignore` | Each line it added to `.gitignore` |
 | `wrote.project_godot` | Each edit to `project.godot`, oldest first: `[autoload] DevTools`, `[editor_plugins] agent_devtools, gdUnit4` (the plugins it enabled), `[devtools] allow_mutation=false`, `[debug] name added` (a `gdscript/warnings/name=2` line), `[debug] name 1 -> 2` (a value it replaced; one entry per warning, the first), and `[debug] new section` for a section it made |
 | `unfinished` | Only after a run that stopped halfway: the starter files and test it was writing |
@@ -257,7 +289,7 @@ Refusals: exit 1, one `install:` line, nothing written, on a dry run too.
 |---|---|---|
 | A kit file you changed | `N kit file(s) in the target differ from what the kit installed` | Move your changes out, or `-Force` overwrites them |
 | A file of yours with a kit file's name: the manifest has no record of it | `N file(s) of yours have the name of a kit file` | Rename or move it. `-Force` does not overwrite it |
-| A game made from the template: kit files, no manifest, and a `VERSION` other than this kit's | `the game has the kit's files and no tools/kit_manifest.json ...` | Once: run the `install.ps1` of the kit version in the game's `VERSION` (the kit's number: put it back if you changed it; the kit's tag is `v` and that number) and commit the manifest. Then the newer one. Without `VERSION` this is said when a kit file differs |
+| A game that began as a copy of the kit's repository (kit 0.2 or older): kit files, no manifest, and a `VERSION` other than this kit's | `the game has the kit's files and no tools/kit_manifest.json ...` | Once: run the `install.ps1` of the kit version in the game's `VERSION` (the kit's number: put it back if you changed it; the kit's tag is `v` and that number) and commit the manifest. Then the newer one. Without `VERSION` this is said when a kit file differs |
 | An older kit on a newer install | `the project has kit X, this kit is Y` | Pull the kit; `-Force` goes back |
 | A `kit_version` on record that is not a version | `... which is newer cannot be told` | `-Force` installs this kit |
 | A manifest that is not a JSON object, or lacks `kit_version`, `files`, `seeded` or `wrote` | One line | Restore it from git |
@@ -288,15 +320,21 @@ passed, 4 skipped. Expect `slop` to fail on template colours or default label te
 scenes already have, each line with its fix. The type gate passes, and its line in the table says
 strict typing is off.
 
+In a project made with `-New` the layer manifest is there, so `architecture` runs. It has no
+shader and no main scene: `shader-lint` and `scenes` are `skipped` until it has them.
+
 ### Removing the kit
 
-There is no uninstaller. If the install is one commit, revert it. Otherwise
-`tools/kit_manifest.json` lists what to undo:
+There is no uninstaller. If the install is one commit, revert it. A project made with `-New`
+has no commit from before the kit: go by the manifest there too. `tools/kit_manifest.json`
+lists what to undo:
 
 - `unfinished`, when it is there: a run stopped halfway. Run the installer again first.
 - `files`: the kit's files. Delete them, then the manifest.
 - `wrote.kit_json`, `wrote.gdunit4`: where `true`, delete `kit.json`, `addons/gdUnit4/`.
 - `wrote.starter_test`: delete that file and its `.uid`.
+- `wrote.architecture_modules`, in a project `-New` made: the layer manifest. Yours to keep
+  or delete: without the kit nothing reads it.
 - `wrote.gitignore`: delete those lines from `.gitignore`, with the `# godot-goblin-gearbox` line
   and the blank line above it. A `.gitignore` left empty goes too; one that ended without a
   line break got one.
@@ -334,7 +372,7 @@ There is no uninstaller. If the install is one commit, revert it. Otherwise
 | `uv run pytest tools/tests/test_<name>.py -k <test>` | The whole folder as the gate runs it: `uv run pytest tools/tests -n 4 --dist loadgroup` | 0 pass, 1 failure, 4 bad arguments, 5 no test ran |
 
 `-Path` takes one file or folder, with or without the flag's name
-(`pwsh ./tools/typecheck.ps1 scripts`). A second path is an error: run once per path, or name
+(`pwsh ./tools/typecheck.ps1 <folder>`). A second path is an error: run once per path, or name
 their folder. A named path is always checked, even inside a folder `kit.json` excludes.
 
 **lint_gdscript.ps1**, in a project `install.ps1` put the kit into (it has
@@ -393,8 +431,8 @@ mark; the verdict counts those.
 columns, a non-ASCII character, an `@name` outside a code span, a link to a missing file, and
 a project path or file name in code that does not exist. A placeholder is not checked
 (`test_<name>.gd`), but the folders written out in front of one are:
-`test/sequences/<name>.json` needs a `test/sequences/`. Also not checked: what `.gitignore`
-lists, a file a kit tool writes later (`AGENTS.kit.md`), and paths under a `(sample)`
+`tools/ci/<name>.txt` needs a `tools/ci/`. Also not checked: what `.gitignore`
+lists, a file a kit tool writes later (`AGENTS.kit.md`), and paths under an `(undecided)`
 heading, which the last line counts. Every rule: the top of the script. A limit of 0 is off,
 so it checks the paths of any page; `--allow <glob>` passes a name the page is right to give
 as an example:
@@ -522,8 +560,9 @@ pwsh ./tools/godot.ps1 --headless --editor res://<scene>.tscn --user-args --chec
 A `@tool` script does the same on every load: it writes files only on an explicit save or
 bake action.
 
-A failed string compare prints gdUnit4's character diff, not the value: `but was
-'LPampus 0/3   Moves 1/1d'` for an actual `Paused`. Assert a shorter fact beside the string.
+A failed string compare prints gdUnit4's character diff, not the value: the letters of the
+expected string stand among those of the actual one. `Expecting: 'Score 10' but was
+'Score 102'` is an actual `Score 12`. Assert a shorter fact beside the string.
 
 More `test_shards.py` flags: `--changed [BASE]`, `--dev` (every suite but the heavy ones),
 `--heavy-seconds <n>` (what heavy means: 3), `--skip-slow`, `--shards <n>`, `--slots <n>`,
@@ -542,16 +581,16 @@ suite that is not heavy.
 A script under `tests.root` with a `func test_...` that is not a suite fails the run: those
 tests would never run. Reports: `artifacts/gdunit-reports/` (`test.ps1`).
 
-Where tests live in the template:
+Where tests live:
 
 | Folder | Holds |
 |---|---|
-| `<tests>/unit/`, `<tests>/sequences/` | Your game's suites and DevTools sequences. The sample game's are there now |
-| `test/kit/` | The DevTools addon's own gdUnit4 suites |
-| `tools/tests/` | The tools' own pytest suite |
+| `<tests>/unit/`, `<tests>/sequences/` | Your game's suites and DevTools sequences |
+| `test/kit/` | In the kit's repository: the DevTools addon's own gdUnit4 suites |
+| `tools/tests/` | In the kit's repository: the tools' own pytest suite |
 
-Building a game, not changing the kit? `new_game.ps1 -RemoveKitTests` deletes the last two.
-`install.ps1` does not install them.
+`install.ps1` installs neither of the last two. A game that began as a copy of the kit's
+repository has both: `new_game.ps1 -RemoveKitTests` deletes them.
 
 ## Godot and the project
 
@@ -572,7 +611,7 @@ before 7.3 a run with a double quote inside an argument or an empty one.
 In a project with no main scene a run of the game starts nothing: one line, exit 1.
 
 ```text
-godot.ps1: no main scene: project.godot sets no application/run/main_scene, so there is no game to run. Set it in the editor (Project Settings > Application > Run > Main Scene), or name a scene: pwsh ./tools/godot.ps1 res://main.tscn
+godot.ps1: no main scene: project.godot sets no application/run/main_scene, so there is no game to run. Set it in the editor (Project Settings > Application > Run > Main Scene), or name a scene: pwsh ./tools/godot.ps1 res://<scene>.tscn
 ```
 
 A run of the game is one with no argument, or only switches that leave what runs alone
@@ -620,7 +659,7 @@ error from every tool, never a silent default.
 | `godot.search_roots` | `[]` | Folders to look for an unzipped Godot in. Absolute, project-relative, or with `%VAR%`, `$VAR`, `${VAR}` or a leading `~`; an unset variable stays as written |
 | `gdunit4.version`, `gdunit4.source_archive_sha256` | | The vendored gdUnit4 and the hash of its release archive. `doctor.ps1` fails on another version in `addons/gdUnit4/` |
 | `source.exclude` | `["addons", "artifacts", "docs"]` | Folders that are not your code. Folders starting with `.`, holding a `.gdignore` or a `project.godot`, and directory links are always left out |
-| `source.include` | `[]` | Folders inside an excluded one that are checked anyway. The template lists `addons/agent_devtools` |
+| `source.include` | `[]` | Folders inside an excluded one that are checked anyway. The kit's own repository lists `addons/agent_devtools` |
 | `gdscript.strict` | `true` | `true`: `doctor.ps1` requires the 16 strict `[debug]` warnings and `typecheck.ps1` fails a file Godot loaded with warnings off. `false`: both only warn; compile errors still fail |
 | `tests.root` | `test` | Where gdUnit4 suites live. A suite anywhere else fails `test-lint` |
 

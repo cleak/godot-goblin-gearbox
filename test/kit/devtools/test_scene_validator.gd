@@ -3,6 +3,8 @@ extends GdUnitTestSuite
 
 const SceneValidator := preload("res://addons/agent_devtools/scene_validator.gd")
 const ErrorLog := preload("res://addons/agent_devtools/dev_tools_errors.gd")
+## A scene of this project with nothing wrong in it: a script, a stored node path, a connection.
+const PROBE_SCENE: String = "res://test/kit/devtools/probe_scene.tscn"
 const BROKEN_SCENE: String = """[gd_scene format=3]
 
 [node name="Root" type="Node2D"]
@@ -26,8 +28,8 @@ const FILLED_IN_CODE_SCENE: String = """[gd_scene format=3]
 """
 
 
-func test_the_sample_scene_has_no_issues() -> void:
-	assert_array(SceneValidator.validate_scene("res://main.tscn")).is_empty()
+func test_the_probe_scene_has_no_issues() -> void:
+	assert_array(SceneValidator.validate_scene(PROBE_SCENE)).is_empty()
 
 
 func test_a_missing_file_is_an_error() -> void:

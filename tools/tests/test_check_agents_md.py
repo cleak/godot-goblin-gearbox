@@ -292,7 +292,7 @@ def test_a_file_a_kit_tool_writes_later_passes_without_a_flag(project: Path) -> 
     assert run(project, text)[0] == 0
 
 
-SAMPLE = """## Layout (sample)
+SAMPLE = """## Layout (undecided)
 
 | `src/sim/`, `main.tscn` | Rules |
 
@@ -302,7 +302,7 @@ SAMPLE = """## Layout (sample)
 """
 
 
-def test_paths_under_a_sample_heading_are_counted_not_failed(project: Path) -> None:
+def test_paths_under_an_undecided_heading_are_counted_not_failed(project: Path) -> None:
     code, out, _err = run(project, CLEAN + SAMPLE)
     size = len((CLEAN + SAMPLE).encode("utf-8"))
     count = len((CLEAN + SAMPLE).splitlines())
@@ -310,25 +310,44 @@ def test_paths_under_a_sample_heading_are_counted_not_failed(project: Path) -> N
         0,
         [
             f"agents-md: ok (AGENTS.md: {count} lines, {size:,} bytes; "
-            "3 missing path(s) under (sample) headings left out)"
+            "3 missing path(s) under (undecided) headings left out)"
         ],
     )
 
 
-def test_a_sample_section_ends_at_the_next_heading_of_its_level(project: Path) -> None:
+def test_an_undecided_section_ends_at_the_next_heading_of_its_level(project: Path) -> None:
     text = CLEAN + SAMPLE + "\n## Architecture (default)\n\nRules: `src/sim/`.\n"
     assert findings(project, text) == [
         f"AGENTS.md:{len(text.splitlines())}: `src/sim/` does not exist in the project"
     ]
 
 
-def test_only_paths_are_left_out_under_a_sample_heading(project: Path) -> None:
+def test_only_paths_are_left_out_under_an_undecided_heading(project: Path) -> None:
     text = CLEAN + SAMPLE + "See @docs/tools.md and [gone](docs/gone.md).\n"
     found = findings(project, text)
     assert len(found) == 2
     assert "is an import" in found[0] and "link to `docs/gone.md`" in found[1]
-    # The mark is a contract with doctor.ps1: another spelling is no sample section.
-    assert run(project, CLEAN + SAMPLE.replace("(sample)", "(Sample)"))[0] == 1
+    # The mark is a contract with doctor.ps1: another spelling is no such section.
+    assert run(project, CLEAN + SAMPLE.replace("(undecided)", "(Undecided)"))[0] == 1
+
+
+def test_a_marked_section_inside_a_marked_section_does_not_end_it(project: Path) -> None:
+    text = CLEAN + "## Layout (undecided)\n\n### Client (undecided)\n\n`src/client/`\n"
+    text += "\n### Server\n\n`src/server/`\n"
+    code, out, _err = run(project, text)
+    assert code == 0 and "2 missing path(s) under (undecided) headings left out" in out
+    # The outer section still ends at the next heading of its own level.
+    after = text + "\n## Architecture (default)\n\nRules: `src/sim/`.\n"
+    assert findings(project, after) == [
+        f"AGENTS.md:{len(after.splitlines())}: `src/sim/` does not exist in the project"
+    ]
+
+
+def test_the_mark_of_an_older_kit_means_the_same(project: Path) -> None:
+    """A game made from a kit before 0.3 has its blanks marked (sample)."""
+    old = SAMPLE.replace("(undecided)", "(sample)")
+    code, out, _err = run(project, CLEAN + old)
+    assert code == 0 and "3 missing path(s) under (undecided) headings left out" in out
 
 
 def test_a_code_span_that_wraps_is_read_on_both_lines(project: Path) -> None:
@@ -443,6 +462,9 @@ KIT_HEADINGS = [
 # Right to be missing from the tree when a page other than AGENTS.md names it.
 DOC_ALLOW = [
     "src/*",  # the customizing guide's example of an owner's layout
+    # What a game has and the kit's own tree does not: the registry the profile names
+    # (paths.requirements), and the layout the kit's AGENTS.md proposes.
+    "spec/*",
     ".gemini/settings.json",  # another agent's own settings
     ".aider.conf.yml",
     "report.json",  # written by tools/visual_diff/compare.py into its --output-dir
@@ -479,19 +501,9 @@ DOC_PAGES = [
     "docs/verification.md",
     "docs/verification-roles.md",
     "docs/verification-tools.md",
-    "spec/current.md",
     "addons/agent_devtools/README.md",
     "tools/visual_diff/README.md",
 ]
-SAMPLE_GAME = (
-    "main.tscn",
-    "scripts/core/board.gd",
-    "scripts/game/game.gd",
-    "scripts/game/dev_commands.gd",
-    "test/unit/test_board.gd",
-    "test/unit/test_game.gd",
-    "test/sequences/smoke.json",
-)
 
 
 def shipped(name: str) -> str:
@@ -500,22 +512,6 @@ def shipped(name: str) -> str:
     if not path.is_file():
         pytest.skip(f"{name} is not in this project")
     return path.read_text(encoding="utf-8")
-
-
-def has_sample_game() -> bool:
-    return all((REPO / name).is_file() for name in SAMPLE_GAME)
-
-
-def names_the_sample_game(finding: str) -> bool:
-    """True for a finding about a file or folder that only the sample game brings."""
-    named = re.search(r"`([^`]+)`", finding)
-    if named is None:
-        return False
-    path = named.group(1).rstrip("/")
-    return any(
-        path in (file, file.rsplit("/", 1)[-1]) or file.startswith(path + "/")
-        for file in SAMPLE_GAME
-    )
 
 
 def kit_part(text: str) -> str:
@@ -528,7 +524,7 @@ def kit_part(text: str) -> str:
 
 @pytest.fixture
 def kit_only_project(tmp_path: Path) -> Path:
-    """What install.ps1 leaves in a game: the kit's tools and docs, none of the sample game."""
+    """What install.ps1 leaves in a project: the kit's tools and docs, and no game."""
     for folder in ("tools", "docs"):
         for path in (REPO / folder).rglob("*"):
             relative = path.relative_to(REPO)
@@ -548,32 +544,38 @@ def test_the_project_s_agents_md_passes_its_own_lint() -> None:
         [sys.executable, str(SCRIPT)], capture_output=True, text=True, encoding="utf-8", check=False
     )
     assert done.returncode == 0, done.stdout + done.stderr
-    if has_sample_game():
-        # (sample) means "describes the sample game", and that game is in this tree.
-        assert "left out" not in done.stdout, (
-            "a (sample) section of AGENTS.md names a path the project does not have: "
-            "fix the path, or delete the mark once the section is yours\n" + done.stdout
-        )
 
 
-def test_the_kit_part_names_nothing_of_the_sample_game(kit_only_project: Path) -> None:
-    """install.ps1 seeds it into games that never had the sample, and it stays as shipped
-    after the sample is replaced: a sample file named there is a red gate in both."""
-    _code, out, err = run(kit_only_project, kit_part(shipped("AGENTS.md")))
-    assert err == ""
-    assert [line for line in out.splitlines() if names_the_sample_game(line)] == []
-    assert "left out" not in out, "the Kit part has no (sample) section"
+def test_the_kit_part_names_only_what_an_install_brings(kit_only_project: Path) -> None:
+    """install.ps1 seeds it into every project, and it stays as shipped whatever the game
+    becomes: a path of some game named there is a red gate in a project without it."""
+    code, out, err = run(kit_only_project, kit_part(shipped("AGENTS.md")))
+    assert (code, err) == (0, ""), out
+    assert "left out" not in out, "the Kit part has no (undecided) section"
 
 
-def test_outside_its_sample_sections_agents_md_names_nothing_of_the_sample_game(
-    kit_only_project: Path,
-) -> None:
-    """The whole file as install.ps1 seeds it: only (sample) sections may name the sample."""
+def test_agents_md_as_it_ships_passes_in_a_project_with_no_game(kit_only_project: Path) -> None:
+    """The whole file as install.ps1 seeds it into an empty project: outside its
+    (undecided) sections it names nothing a game would have to bring."""
     text = shipped("AGENTS.md")
-    if len(re.findall(r"^## .+\(sample\)$", text, re.MULTILINE)) < 3:
-        pytest.skip("a (sample) mark is gone: those sections are the owner's now")
-    _code, out, _err = run(kit_only_project, text)
-    assert [line for line in out.splitlines() if names_the_sample_game(line)] == []
+    if len(re.findall(r"^## .+\(undecided\)$", text, re.MULTILINE)) < 3:
+        pytest.skip("an (undecided) mark is gone: those sections are the owner's now")
+    code, out, _err = run(kit_only_project, text)
+    assert code == 0, out
+
+
+def test_the_project_part_ships_as_blanks_that_describe_no_game() -> None:
+    """A game described here is the game an agent builds. The sections that say what the
+    game is ship undecided, and tell the agent to ask."""
+    text = shipped("AGENTS.md")
+    if "(undecided)" not in text:
+        pytest.skip("no (undecided) mark is left: this file is a game's own now")
+    project_part = text.split("\n# Kit\n")[0]
+    for heading in ("Mission", "Fixed decisions", "Layout"):
+        assert f"## {heading} (undecided)" in project_part, heading
+    assert "(sample)" not in text
+    mission = project_part.split("## Mission (undecided)")[1].split("\n## ")[0]
+    assert "Ask the owner" in mission and len(mission.strip().splitlines()) <= 3
 
 
 def test_the_kit_part_keeps_its_outline_and_its_share_of_the_budget() -> None:
@@ -587,19 +589,23 @@ def test_the_kit_part_keeps_its_outline_and_its_share_of_the_budget() -> None:
 
 
 def test_a_mark_is_spelled_the_way_doctor_reads_it() -> None:
-    """doctor.ps1 warns while the literal "(sample)" remains. The owner deletes the marks one
-    by one, so none is required here: a mark that is there is spelled right and explained."""
+    """doctor.ps1 warns while the literal "(undecided)" remains. The owner deletes the marks
+    one by one, so none is required here: a mark that is there is spelled right and
+    explained."""
     text = shipped("AGENTS.md")
     headings = re.findall(r"^#{1,6} .+$", text, re.MULTILINE)
     marks = [mark for heading in headings for mark in re.findall(r"\([^)]*\)$", heading.strip())]
-    lookalike = re.compile(r"\(\s*(sample|default|example|template)s?\s*\)", re.IGNORECASE)
-    exact = (chk.SAMPLE_MARK, "(default)")
+    lookalike = re.compile(
+        r"\(\s*(undecided|sample|default|example|template|todo|tbd)s?\s*\)", re.IGNORECASE
+    )
+    undecided = chk.UNDECIDED_MARKS[0]
+    exact = (undecided, "(default)")
     wrong = [mark for mark in marks if lookalike.fullmatch(mark) and mark not in exact]
-    assert wrong == [], f"write (sample) or (default) exactly: {wrong}"
-    if chk.SAMPLE_MARK in marks:
+    assert wrong == [], f"write (undecided) or (default) exactly: {wrong}"
+    if undecided in marks:
         prose = "\n".join(line for line in text.splitlines() if not line.startswith("#"))
-        assert "`(sample)`" in prose, (
-            "a (sample) heading remains, but the line that tells agents what the mark "
+        assert "`(undecided)`" in prose, (
+            "an (undecided) heading remains, but the line that tells agents what the mark "
             "means is gone: keep it until the last mark is deleted"
         )
 
@@ -616,8 +622,6 @@ def test_the_copilot_file_points_at_agents_md() -> None:
 @pytest.mark.parametrize("name", DOC_PAGES)
 def test_a_page_of_the_kit_names_real_paths_and_links(name: str) -> None:
     text = shipped(name)
-    if not has_sample_game():
-        pytest.skip("the sample game is gone, and the kit's pages name it as their example")
     for optional in ("CLAUDE.md", ".claude/settings.json", ".github/copilot-instructions.md"):
         if not (REPO / optional).is_file():
             pytest.skip(f"{optional} is gone, and the kit's pages name it")

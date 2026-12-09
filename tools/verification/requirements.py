@@ -4,12 +4,12 @@ do to that list.
 The registry is the project's own file (the profile names it: spec/requirements.json):
 
     {"schema_version": 1, "phase": "P02", "task": "spec/current.md",
-     "change": {"classification": "behavior", "reason": "P02 adds the exit"},
+     "change": {"classification": "behavior", "reason": "<what P02 adds>"},
      "requirements": [
-       {"id": "P02-R01", "text": "Stepping on the exit with every lamp lit ends the level",
+       {"id": "P02-R01", "text": "<the rule, as the task states it>",
         "status": "active", "source": "spec/current.md",
-        "tests": ["test/unit/test_board.gd::test_the_exit_needs_every_lamp"],
-        "scenarios": ["test/sequences/exit.json"], "evidence": "red_green"}],
+        "tests": ["<tests>/unit/test_<rules>.gd::test_<what it checks>"],
+        "scenarios": ["<tests>/sequences/<name>.json"], "evidence": "red_green"}],
      "supersessions": [{"old": "P01-R04", "new": "P02-R01", "reason": "...",
                         "source": "spec/current.md"}]}
 

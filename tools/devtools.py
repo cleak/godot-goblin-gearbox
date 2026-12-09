@@ -17,16 +17,16 @@ then talk to it:
     uv run python tools/devtools.py get-state --node Player
     uv run python tools/devtools.py input list
     uv run python tools/devtools.py input tap interact
-    uv run python tools/devtools.py input sequence test/sequences/smoke.json
+    uv run python tools/devtools.py input sequence <tests>/sequences/<name>.json
     uv run python tools/devtools.py performance
     uv run python tools/devtools.py validate-all
     uv run python tools/devtools.py validate-all --strict # warnings fail too
-    uv run python tools/devtools.py call board            # a command the game registered
+    uv run python tools/devtools.py call <command>        # a command the game registered
     uv run python tools/devtools.py capabilities          # what this game and build support
-    uv run python tools/devtools.py snapshot --read .:lit_count   # clocks, state, digest
+    uv run python tools/devtools.py snapshot --read <node>:<property>   # clocks, state, digest
     uv run python tools/devtools.py events --after 12     # the game's events after a cursor
-    uv run python tools/devtools.py input schedule test/sequences/lamp.schedule.json
-    uv run python tools/devtools.py trace-start --fixture reset --every 30
+    uv run python tools/devtools.py input schedule <tests>/sequences/<name>.schedule.json
+    uv run python tools/devtools.py trace-start --fixture <command> --every 30
     uv run python tools/devtools.py trace-stop            # saves artifacts/traces/<name>.json
     uv run python tools/devtools.py logs --tail 20
     uv run python tools/devtools.py input clear            # always, before you leave
