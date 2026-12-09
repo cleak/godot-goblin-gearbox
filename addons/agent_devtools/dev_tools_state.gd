@@ -1,6 +1,6 @@
 extends RefCounted
 ## Game state for DevTools: finding nodes, reading properties, and JSON <-> Variant for
-## get_state, set_state, run_method and sequence asserts.
+## get_state, set_state, run_method, sequence asserts and snapshots (canonical, digest).
 ##
 ## Node paths are relative to the current scene ("" or "." is its root) or absolute
 ## ("/root/Main/Player"). A property may be indexed: "position:x".
@@ -15,6 +15,8 @@ extends RefCounted
 ##   Array, packed arrays               a list, cut at MAX_ITEMS with a "... (N more)" string
 ##   Dictionary                         an object; keys become strings
 ##   Object, Callable, Signal, RID      text for display; it cannot be sent back
+##
+## The cut is for a reader. `canonical` and `digest` cut no list: they tell two values apart.
 ##
 ## From JSON (from_json) takes the Variant type wanted, because JSON has one number type and
 ## no vectors: Godot parses every JSON number as a float. Vectors and colors are accepted as
@@ -33,6 +35,8 @@ extends RefCounted
 
 ## Lists longer than this are cut when written as JSON.
 const MAX_ITEMS: int = 256
+## For to_json's `max_items`: no list is cut.
+const ALL_ITEMS: int = 9223372036854775807
 ## Containers nested deeper than this are written as a placeholder string.
 const MAX_DEPTH: int = 8
 ## Math types and their number count in the {"type", "args"} form.
@@ -192,8 +196,9 @@ static func node_error(tree: SceneTree, path: String) -> String:
 	return "Node not found: %s" % path
 
 
-## `value` as something JSON.stringify writes faithfully (see the table above).
-static func to_json(value: Variant, depth: int = 0) -> Variant:
+## `value` as something JSON.stringify writes faithfully (see the table above). `depth` is
+## how many containers `value` sits inside; a list longer than `max_items` is cut there.
+static func to_json(value: Variant, depth: int = 0, max_items: int = MAX_ITEMS) -> Variant:
 	var type: int = typeof(value)
 	var json: Variant = null
 	match type:
@@ -202,14 +207,14 @@ static func to_json(value: Variant, depth: int = 0) -> Variant:
 		TYPE_VECTOR2, TYPE_VECTOR2I, TYPE_VECTOR3, TYPE_VECTOR3I, TYPE_COLOR:
 			json = _named_components(value)
 		TYPE_ARRAY, TYPE_DICTIONARY:
-			json = _container_to_json(value, depth)
+			json = _container_to_json(value, depth, max_items)
 		TYPE_OBJECT:
 			json = _object_text(value)
 		_:
 			if TAGGED_ARGS.has(type_string(type)):
 				json = JSON.from_native(value)
 			elif type >= TYPE_PACKED_BYTE_ARRAY and type < TYPE_MAX:
-				json = _container_to_json(type_convert(value, TYPE_ARRAY), depth)
+				json = _container_to_json(type_convert(value, TYPE_ARRAY), depth, max_items)
 			else:
 				json = str(value)
 	return json
@@ -268,6 +273,19 @@ static func mismatch(actual: Variant, expected: Variant) -> String:
 	return "is %s, expected %s" % [JSON.stringify(to_json(actual)), JSON.stringify(wanted)]
 
 
+## `value` as JSON text that is the same for the same value every time: keys sorted, no
+## white space, every digit of a float. No list is cut: two lists that differ in any item
+## differ here. Containers nested deeper than MAX_DEPTH, counted from `value`, are still a
+## placeholder: that limit is what ends a value that holds itself.
+static func canonical(value: Variant) -> String:
+	return JSON.stringify(to_json(value, 0, ALL_ITEMS), "", true, true)
+
+
+## The SHA-256 of `canonical(value)`: two values compare by one string.
+static func digest(value: Variant) -> String:
+	return canonical(value).sha256_text()
+
+
 ## Deep equality of two JSON values; numbers compare approximately.
 static func json_equal(a: Variant, b: Variant) -> bool:
 	if is_number(a) and is_number(b):
@@ -289,6 +307,18 @@ static func json_equal(a: Variant, b: Variant) -> bool:
 
 static func is_number(value: Variant) -> bool:
 	return value is int or value is float
+
+
+## The number at `key` of a command's `args`: `fallback` when absent, NAN when it is not a
+## number.
+static func number_at(args: Dictionary, key: String, fallback: float) -> float:
+	if not args.has(key):
+		return fallback
+	var value: Variant = args[key]
+	if not is_number(value):
+		return NAN
+	var number: float = value
+	return number
 
 
 ## How to write `type` as JSON, for error messages.
@@ -335,21 +365,21 @@ static func _named_components(value: Variant) -> Dictionary:
 	return out
 
 
-static func _container_to_json(value: Variant, depth: int) -> Variant:
+static func _container_to_json(value: Variant, depth: int, max_items: int) -> Variant:
 	if depth >= MAX_DEPTH:
 		return "<nested deeper than %d>" % MAX_DEPTH
 	if value is Dictionary:
 		var source: Dictionary = value
 		var out: Dictionary = {}
 		for key: Variant in source:
-			out[str(key)] = to_json(source[key], depth + 1)
+			out[str(key)] = to_json(source[key], depth + 1, max_items)
 		return out
 	var items: Array = value
 	var list: Array = []
-	for index: int in range(mini(items.size(), MAX_ITEMS)):
-		list.append(to_json(items[index], depth + 1))
-	if items.size() > MAX_ITEMS:
-		list.append("... (%d more)" % (items.size() - MAX_ITEMS))
+	for index: int in range(mini(items.size(), max_items)):
+		list.append(to_json(items[index], depth + 1, max_items))
+	if items.size() > max_items:
+		list.append("... (%d more)" % (items.size() - max_items))
 	return list
 
 

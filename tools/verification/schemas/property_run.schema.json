@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "One run of a seeded property check: a row of properties_<pid>.jsonl",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "id",
+    "generator_version",
+    "seed",
+    "cases",
+    "max_actions",
+    "actions_run",
+    "outcome",
+    "failing_case",
+    "failing_actions",
+    "minimized",
+    "failure",
+    "engine"
+  ],
+  "properties": {
+    "schema_version": {"const": 1},
+    "id": {"type": "string", "minLength": 1},
+    "generator_version": {"type": "integer", "minimum": 1},
+    "seed": {"type": "integer"},
+    "cases": {"type": "integer", "minimum": 1},
+    "max_actions": {"type": "integer", "minimum": 1},
+    "actions_run": {"type": "integer", "minimum": 0},
+    "outcome": {"enum": ["passed", "failed"]},
+    "failing_case": {"type": "integer", "minimum": -1},
+    "failing_actions": {"type": "integer", "minimum": 0},
+    "minimized": {"type": "array"},
+    "failure": {"type": "string"},
+    "engine": {"type": "string", "minLength": 1}
+  }
+}

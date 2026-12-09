@@ -25,6 +25,7 @@ from _gate_fixtures import (
     project_godot,
     real_godot,
     run_tool,
+    unlink_folder,
     user_data_env,
     write,
     write_kit_json,
@@ -326,3 +327,64 @@ def test_timeout_kills_the_run(tmp_path: Path) -> None:
     assert "TIMEOUT: tests exceeded 3s" in result.stdout
     assert "Run tests ..." in result.stdout  # what it printed before it hung is kept
     assert time.monotonic() - started < 45
+
+
+def test_report_directory_is_emptied_and_used_when_it_is_a_folder_of_the_run(
+    tmp_path: Path,
+) -> None:
+    root, env, log = _project(tmp_path)
+    env = _gdunit(tmp_path, env, SUMMARY)
+    stale = write(root / "artifacts" / "check" / "gdunit" / "report_1" / "results.xml", "<old/>\n")
+    for given in ("artifacts/check/gdunit", "res://artifacts/check/gdunit/", "artifacts/new/one"):
+        log.unlink(missing_ok=True)
+        result = run_tool(root, "test.ps1", "-ReportDirectory", given, env=env)
+        assert result.returncode == 0, result.stdout + result.stderr
+        used = given.removeprefix("res://").rstrip("/")
+        assert f" -rd res://{used} " in log.read_text(), given
+        # A report an earlier run left there is not this run's.
+        assert not stale.exists()
+    for given in ("artifacts", "reports", "../elsewhere", str(tmp_path / "elsewhere")):
+        log.unlink(missing_ok=True)
+        refused = run_tool(root, "test.ps1", "-ReportDirectory", given, env=env)
+        assert refused.returncode == 1, refused.stdout + refused.stderr
+        said = f"Tests: -ReportDirectory must be a folder under artifacts/, not '{given}'."
+        assert said in refused.stdout
+        assert not log.exists()  # Godot never started
+
+
+def test_report_directory_through_a_link_empties_nothing_outside_artifacts(tmp_path: Path) -> None:
+    """Spelled under artifacts/ and led out of it by a link on the way: the folder that
+    was emptied was another checkout's."""
+    root, env, log = _project(tmp_path)
+    env = _gdunit(tmp_path, env, SUMMARY)
+    other = tmp_path / "another checkout"
+    notes = write(other / "output" / "notes.txt", "three years of notes\n")
+    (root / "artifacts").mkdir()
+    link_folder(root / "artifacts" / "shared", other)
+    for given in ("artifacts/shared/output", "artifacts/shared", "artifacts/shared/new"):
+        refused = run_tool(root, "test.ps1", "-ReportDirectory", given, env=env)
+        assert refused.returncode == 1, refused.stdout + refused.stderr
+        said = f"must stay under artifacts/, and '{given}' leaves it through a link."
+        assert f"Tests: -ReportDirectory {said}" in refused.stdout
+        assert notes.read_text() == "three years of notes\n"
+    assert not log.exists()  # Godot never started
+    # An artifacts/ that is itself a link (kept on another disk) is still the report root.
+    unlink_folder(root / "artifacts" / "shared")
+    (root / "artifacts").rename(tmp_path / "scratch disk")
+    link_folder(root / "artifacts", tmp_path / "scratch disk")
+    stale = write(tmp_path / "scratch disk" / "out" / "results.xml", "<old/>\n")
+    used = run_tool(root, "test.ps1", "-ReportDirectory", "artifacts/out", env=env)
+    assert used.returncode == 0, used.stdout + used.stderr
+    assert not stale.exists() and " -rd res://artifacts/out " in log.read_text()
+
+
+def test_report_directory_that_names_a_file_deletes_nothing(tmp_path: Path) -> None:
+    """A file under artifacts/ passed for the folder, and was deleted as its old contents."""
+    root, env, log = _project(tmp_path)
+    env = _gdunit(tmp_path, env, SUMMARY)
+    capture = write(root / "artifacts" / "capture.txt", "a capture\n")
+    refused = run_tool(root, "test.ps1", "-ReportDirectory", "artifacts/capture.txt", env=env)
+    assert refused.returncode == 1, refused.stdout + refused.stderr
+    said = "Tests: -ReportDirectory must be a folder, and 'artifacts/capture.txt' is a file."
+    assert said in refused.stdout
+    assert capture.read_text() == "a capture\n" and not log.exists()

@@ -31,6 +31,16 @@ extends Node
 ##
 ## and a client calls it with `devtools.py call spawn kind=slime`. A handler may await.
 ##
+## A game that wants its runs repeatable also tells DevTools what its state is, and, when it
+## counts its own simulation steps, how many it has done:
+##
+##     DevTools.register_snapshot(_snapshot)   # () -> Dictionary: the rules state, with ids
+##     DevTools.register_clock(_ticks_done)    # () -> int: the game's own step count
+##     DevTools.trace_event("lamp_lit", {"cell": cell})   # a row for `devtools.py events`
+##
+## dev_tools_trace.gd names the clocks and the snapshot; dev_tools_schedule.gd sends input
+## before named steps. `capabilities` says what this game and this build support.
+##
 ## Launch flags (engine arguments, or user arguments after `--`):
 ##   --devtools-screenshot                capture after a delay, then quit
 ##   --devtools-screenshot-delay=<sec>    the delay before that capture (default 0.5)
@@ -44,6 +54,8 @@ const ErrorLog := preload("res://addons/agent_devtools/dev_tools_errors.gd")
 const Mailbox := preload("res://addons/agent_devtools/dev_tools_mailbox.gd")
 const Screenshots := preload("res://addons/agent_devtools/dev_tools_screenshots.gd")
 const InputSimulator := preload("res://addons/agent_devtools/dev_tools_input.gd")
+const Schedule := preload("res://addons/agent_devtools/dev_tools_schedule.gd")
+const Trace := preload("res://addons/agent_devtools/dev_tools_trace.gd")
 const SceneValidator := preload("res://addons/agent_devtools/scene_validator.gd")
 
 const ALLOW_MUTATION_SETTING: String = "devtools/allow_mutation"
@@ -53,7 +65,21 @@ const KIT_CONFIG_PATH: String = "res://tools/kit_config.gd"
 const SCENE_EXTENSIONS: PackedStringArray = ["tscn", "scn"]
 ## A client polls this several times a second while a sequence runs; logging every poll
 ## would bury the rest of the log. The sequence logs its own steps.
-const UNLOGGED_COMMANDS: PackedStringArray = [DevCommand.INPUT_SEQUENCE_STATUS]
+const UNLOGGED_COMMANDS: PackedStringArray = [
+	DevCommand.INPUT_SEQUENCE_STATUS, DevCommand.INPUT_SCHEDULE_STATUS
+]
+## Why a capability is off, for `capabilities`: said, never left to be found out.
+const NO_EXACT_STEP: String = (
+	"this build has no end-of-step barrier that holds the simulation until released: "
+	+ "schedule input and checkpoints on a clock (input_schedule)"
+)
+const NO_SCREENSHOT: String = "this run renders no frames (headless)"
+const NO_GAME_CLOCK: String = "the game registered no clock (DevTools.register_clock)"
+const NO_SNAPSHOT_PROVIDER: String = (
+	"the game registered no snapshot provider (DevTools.register_snapshot): "
+	+ "a snapshot holds only the node properties asked for"
+)
+const NO_MUTATION: String = "the project setting devtools/allow_mutation is false"
 const DEFAULT_TREE_DEPTH: int = 10
 const DEFAULT_SHOT_DELAY: float = 0.5
 ## Engine errors listed in one reply; the log holds them all.
@@ -67,8 +93,14 @@ var _session: String = ""
 var _mailbox: Mailbox = null
 var _screenshots: Screenshots = null
 var _input: InputSimulator = null
+var _trace: Trace = null
+var _schedule: Schedule = null
 ## Command name -> Callable(args: Dictionary) -> Dictionary.
 var _handlers: Dictionary = {}
+## The commands of dev_tools_schedule.gd and dev_tools_trace.gd: their replies are JSON
+## already and go out as they are. Converted like any other reply, a state or an event's
+## data would be cut a second time, and a trace would lose the inputs past DevState.MAX_ITEMS.
+var _json_replies: PackedStringArray = []
 ## The file name for the --devtools-screenshot capture; "" for a timestamped one.
 var _launch_shot_name: String = ""
 ## What the engine logged as errors while this DevTools watched.
@@ -83,6 +115,9 @@ var _error_repeats: Dictionary[String, int] = {}
 func _init() -> void:
 	_screenshots = Screenshots.new(self)
 	_input = InputSimulator.new(self, _screenshots, log_event, execute)
+	_trace = Trace.new(self, execute, _input.held_actions)
+	_input.set_recorder(_trace.record_input)
+	_schedule = Schedule.new(self, _input, _trace, log_event)
 	_register_builtin_handlers()
 	# An autoload is created before the main scene loads: watch from here, so a main scene
 	# whose scripts do not compile shows up in `ping` and in the log.
@@ -128,13 +163,17 @@ func start(raw_session: String) -> void:
 	_mailbox.clear_stale_files()
 	_mailbox.start()
 	set_process(true)
+	# From here on the steps are counted: active_tick starts at this moment.
+	_trace.attach()
 	log_event("system", "DevTools initialized", _identity())
 	_log_new_errors()
 
 
 ## Releases every simulated input, writes what is still queued and stops answering.
 func stop() -> void:
+	_schedule.cancel("DevTools stopped")
 	_input.release_all()
+	_trace.detach()
 	if _enabled:
 		_log_new_errors()
 		_enabled = false
@@ -177,6 +216,47 @@ func unregister_handler(action: String, handler: Callable) -> void:
 		_handlers.erase(action)
 
 
+## Tells DevTools what the game's state is: `provider` takes nothing and returns a Dictionary,
+## the rules state a snapshot holds, with ids that stay the same from run to run. One
+## provider at a time; false when DevTools is not enabled or one is registered already.
+func register_snapshot(provider: Callable) -> bool:
+	if not _enabled or not provider.is_valid() or _trace.snapshot_provider().is_valid():
+		return false
+	_trace.set_snapshot_provider(provider)
+	return true
+
+
+## Removes the provider added with register_snapshot; only the one that added it can.
+func unregister_snapshot(provider: Callable) -> void:
+	if _trace.snapshot_provider() == provider:
+		_trace.set_snapshot_provider(Callable())
+
+
+## Tells DevTools the game's own step count: `provider` takes nothing and returns an int that
+## only grows, and stands still while the game is paused or waits for a choice. It is the
+## clock "game_tick". False when DevTools is not enabled or a clock is registered already.
+func register_clock(provider: Callable) -> bool:
+	if not _enabled or not provider.is_valid() or _trace.game_clock().is_valid():
+		return false
+	_trace.set_game_clock(provider)
+	return true
+
+
+## Removes the clock added with register_clock; only the one that added it can. A schedule
+## or a recording that counts its steps on "game_tick" fails with it, and says so.
+func unregister_clock(provider: Callable) -> void:
+	if _trace.game_clock() == provider:
+		_trace.set_game_clock(Callable())
+
+
+## Adds a game event (read them with `devtools.py events`): something the rules did, as
+## `kind` and JSON-able `data`. Returns its sequence number; 0 when DevTools is not enabled.
+func trace_event(kind: String, data: Variant = null) -> int:
+	if not _enabled:
+		return 0
+	return _trace.add_event(kind, data)
+
+
 ## Appends a row to the DevTools log (read it with `devtools.py logs`).
 func log_event(category: String, message: String, data: Variant = null) -> void:
 	if _enabled:
@@ -203,9 +283,10 @@ func execute(action: String, args: Dictionary = {}) -> Dictionary:
 			false, 'The handler of \'%s\' must return {"success", "message", "data"}' % action
 		)
 	var success: bool = reply["success"]
-	return DevCommand.reply(
-		success, str(reply.get("message", "")), DevState.to_json(reply.get("data"))
-	)
+	var data: Variant = reply.get("data")
+	if not _json_replies.has(action):
+		data = DevState.to_json(data)
+	return DevCommand.reply(success, str(reply.get("message", "")), data)
 
 
 func _register_builtin_handlers() -> void:
@@ -218,8 +299,12 @@ func _register_builtin_handlers() -> void:
 		DevCommand.PERFORMANCE: _cmd_performance,
 		DevCommand.VALIDATE_SCENE: _cmd_validate_scene,
 		DevCommand.VALIDATE_ALL_SCENES: _cmd_validate_all_scenes,
+		DevCommand.CAPABILITIES: _cmd_capabilities,
 	}
 	_handlers.merge(_input.handlers())
+	var replying_json: Dictionary = _schedule.handlers().merged(_trace.handlers())
+	_handlers.merge(replying_json)
+	_json_replies = PackedStringArray(replying_json.keys())
 	if OS.is_debug_build() and _mutation_is_enabled():
 		_handlers[DevCommand.SET_STATE] = _cmd_set_state
 		_handlers[DevCommand.RUN_METHOD] = _cmd_run_method
@@ -403,9 +488,9 @@ func _identity() -> Dictionary:
 	return {
 		"pid": OS.get_process_id(),
 		"session": _session,
-		"project": str(ProjectSettings.get_setting("application/config/name", "")),
-		"godot": str(Engine.get_version_info()["string"]),
-		"headless": DisplayServer.get_name() == "headless",
+		"project": Trace.project_name(),
+		"godot": Trace.engine_name(),
+		"headless": Trace.is_headless(),
 		"mutation_enabled": _handlers.has(DevCommand.SET_STATE),
 		"scene": scene.scene_file_path if scene != null else "",
 		"user_dir": OS.get_user_data_dir(),
@@ -420,6 +505,66 @@ func _cmd_ping(_args: Dictionary) -> Dictionary:
 	var data: Dictionary = _identity()
 	data["timestamp"] = Time.get_unix_time_from_system()
 	return DevCommand.reply(true, "pong", data)
+
+
+## What this game and this build can do, by name: "clocks" and "features" say true or false,
+## "unsupported" why each false one is off. `require` (a list of names) makes the command
+## fail unless every one is supported: a name nobody knows fails too.
+func _cmd_capabilities(args: Dictionary) -> Dictionary:
+	var clocks: Dictionary = {}
+	for clock: String in [
+		Trace.CLOCK_PHYSICS, Trace.CLOCK_ACTIVE, Trace.CLOCK_PROCESS, Trace.CLOCK_GAME
+	]:
+		clocks[clock] = _trace.supports(clock)
+	var features: Dictionary = {
+		"tick_scheduled_input": true,
+		"scheduled_checkpoints": true,
+		"snapshot": true,
+		"snapshot_provider": _trace.snapshot_provider().is_valid(),
+		"events": true,
+		"trace": true,
+		"screenshot": not Trace.is_headless(),
+		"exact_step": false,
+		"mutation": _handlers.has(DevCommand.SET_STATE),
+	}
+	var reasons: Dictionary = {
+		Trace.CLOCK_GAME: NO_GAME_CLOCK,
+		"snapshot_provider": NO_SNAPSHOT_PROVIDER,
+		"screenshot": NO_SCREENSHOT,
+		"exact_step": NO_EXACT_STEP,
+		"mutation": NO_MUTATION,
+	}
+	var supported: Dictionary = clocks.merged(features)
+	var unsupported: Dictionary = {}
+	for capability: String in supported:
+		if not supported[capability]:
+			unsupported[capability] = reasons[capability]
+	var data: Dictionary = {
+		"schema_version": Trace.SCHEMA_VERSION,
+		"clocks": clocks,
+		"features": features,
+		"unsupported": unsupported,
+		"limits":
+		{
+			"events_kept": Trace.EVENTS_MAX,
+			"events_per_read": Trace.EVENTS_PER_READ_MAX,
+			"checkpoints": Trace.CHECKPOINTS_MAX,
+			"recorded_inputs": Trace.RECORDED_INPUTS_MAX,
+			"schedule_events": Schedule.EVENTS_MAX,
+		},
+	}
+	var required: Variant = args.get("require", [])
+	if not required is Array:
+		return DevCommand.reply(false, "'require' must be a list of capability names", data)
+	var names: Array = required
+	for raw: Variant in names:
+		var wanted: String = str(raw)
+		if not supported.has(wanted):
+			return DevCommand.reply(false, "Unknown capability: %s" % wanted, data)
+		if not supported[wanted]:
+			var why: String = unsupported[wanted]
+			return DevCommand.reply(false, "Unsupported: %s (%s)" % [wanted, why], data)
+	return DevCommand.reply(true, "%d capabilities" % supported.size(), data)
 
 
 func _cmd_quit(args: Dictionary) -> Dictionary:

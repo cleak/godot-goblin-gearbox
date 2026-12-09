@@ -126,6 +126,95 @@ func test_the_game_registers_reset_and_board_commands() -> void:
 		DirAccess.remove_absolute(folder.path_join(part))
 
 
+## What a snapshot says the board is must be what ordinary input made it: the adapter reads
+## the game, it keeps no state of its own.
+func test_the_snapshot_agrees_with_what_ordinary_input_did() -> void:
+	# A test run has the autoload, asleep (a headless --script run takes no command): this
+	# test wakes it and puts it back to sleep. Without the plugin it stands in for it.
+	var autoload: Node = get_node_or_null(^"/root/DevTools")
+	var dev_tools: DevToolsScript = null
+	if autoload is DevToolsScript:
+		dev_tools = autoload
+	else:
+		dev_tools = auto_free(DevToolsScript.new())
+		dev_tools.name = "DevTools"
+		get_tree().root.add_child(dev_tools)
+	var asleep: bool = not dev_tools.is_enabled()
+	var session: String = "gdunit_snapshot_%d" % OS.get_process_id()
+	# A DevTools that is awake already took the registration of the scene before_test made.
+	var game: Game = _game
+	if asleep:
+		dev_tools.start(session)
+		game = auto_free(MAIN_SCENE.instantiate())
+		add_child(game)
+		await get_tree().physics_frame
+	for action: StringName in [&"move_down", &"interact", &"move_left"]:
+		Input.action_press(action)
+		await get_tree().physics_frame
+		await get_tree().physics_frame
+		Input.action_release(action)
+	var capture: Dictionary = {
+		"nodes": [{"node": str(game.get_path()), "properties": ["player_cell", "lit_count"]}]
+	}
+	var reply: Dictionary = await dev_tools.execute("snapshot", {"capture": capture})
+	var state: Dictionary = reply["data"]["state"]
+	var seen: Dictionary = reply["data"]["nodes"][str(game.get_path())]
+	assert_that(state["player"]).is_equal({"x": 2, "y": 3})
+	assert_that(state["player"]).is_equal(seen["player_cell"])
+	assert_that(state["lamps"]).is_equal({"1,1": false, "5,1": false, "3,3": true})
+	assert_int(state["moves"]).is_equal(game.board.moves)
+	assert_int(seen["lit_count"]).is_equal(1)
+	assert_bool(state["paused"]).is_false()
+	if not asleep:
+		return  # a live session and its mailbox are not this test's to end
+	game.free()
+	dev_tools.stop()
+	if dev_tools != autoload:
+		get_tree().root.remove_child(dev_tools)
+	var folder: String = OS.get_user_data_dir().path_join("devtools_" + session)
+	for part: String in ["commands", "results", ""]:
+		for file: String in DirAccess.get_files_at(folder.path_join(part)):
+			DirAccess.remove_absolute(folder.path_join(part).path_join(file))
+		DirAccess.remove_absolute(folder.path_join(part))
+
+
+## The size is rules state too: the same player, lamps and moves on a wider board are another
+## state, where a move this board blocks goes through.
+func test_the_snapshot_holds_the_size_of_the_board() -> void:
+	# As in the test above: wake the autoload, or stand in for it.
+	var autoload: Node = get_node_or_null(^"/root/DevTools")
+	var dev_tools: DevToolsScript = null
+	if autoload is DevToolsScript:
+		dev_tools = autoload
+	else:
+		dev_tools = auto_free(DevToolsScript.new())
+		dev_tools.name = "DevTools"
+		get_tree().root.add_child(dev_tools)
+	var asleep: bool = not dev_tools.is_enabled()
+	var session: String = "gdunit_size_%d" % OS.get_process_id()
+	var game: Game = _game
+	if asleep:
+		dev_tools.start(session)
+		game = auto_free(MAIN_SCENE.instantiate())
+		add_child(game)
+		await get_tree().physics_frame
+	var reply: Dictionary = await dev_tools.execute("snapshot")
+	var state: Dictionary = reply["data"]["state"]
+	assert_that(state.get("size")).is_equal({"x": game.board_size.x, "y": game.board_size.y})
+	assert_that(state.get("size")).is_equal({"x": 7, "y": 5})
+	if not asleep:
+		return  # a live session and its mailbox are not this test's to end
+	game.free()
+	dev_tools.stop()
+	if dev_tools != autoload:
+		get_tree().root.remove_child(dev_tools)
+	var folder: String = OS.get_user_data_dir().path_join("devtools_" + session)
+	for part: String in ["commands", "results", ""]:
+		for file: String in DirAccess.get_files_at(folder.path_join(part)):
+			DirAccess.remove_absolute(folder.path_join(part).path_join(file))
+		DirAccess.remove_absolute(folder.path_join(part))
+
+
 ## Presses `action` for one whole physics tick, then releases it.
 func _tap(action: StringName) -> void:
 	Input.action_press(action)

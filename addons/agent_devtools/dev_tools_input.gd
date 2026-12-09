@@ -27,6 +27,9 @@ extends RefCounted
 ## numbers. `seconds` is game time (it follows Engine.time_scale); a sequence's `timeout` is
 ## real time. A sequence that fails or times out releases every held action.
 ##
+## Steps wait in game time, so two runs of one sequence need not press on the same physics
+## step. Input before a named step, and state read after one: dev_tools_schedule.gd.
+##
 ## Preload it; it declares no class_name.
 
 enum Waited { ELAPSED, CONDITION_MET, DEADLINE }
@@ -87,6 +90,8 @@ var _execute: Callable = Callable()
 var _held: Array[String] = []
 ## Sequence id -> its status, oldest first.
 var _sequences: Dictionary = {}
+## Called with (action, pressed, strength) for every input sent: a recording keeps them.
+var _recorder: Callable = Callable()
 
 
 ## `host` is a node inside the tree (the DevTools autoload).
@@ -95,6 +100,11 @@ func _init(host: Node, screenshots: Screenshots, log_event: Callable, execute: C
 	_screenshots = screenshots
 	_log = log_event
 	_execute = execute
+
+
+## `recorder` is called with (action, pressed, strength) for every input sent from now on.
+func set_recorder(recorder: Callable) -> void:
+	_recorder = recorder
 
 
 ## The input commands, by action name.
@@ -108,6 +118,12 @@ func handlers() -> Dictionary:
 		DevCommand.INPUT_SEQUENCE: _cmd_sequence,
 		DevCommand.INPUT_SEQUENCE_STATUS: _cmd_sequence_status,
 	}
+
+
+## The actions DevTools pressed and has not released: a recording does not begin while there
+## are any (dev_tools_trace.gd).
+func held_actions() -> Array[String]:
+	return _held.duplicate()
 
 
 ## Releases every action DevTools holds; returns their names.
@@ -127,7 +143,7 @@ func _cmd_press(args: Dictionary) -> Dictionary:
 	if not error.is_empty():
 		return DevCommand.reply(false, error)
 	var action: String = args["action"]
-	var strength: float = clampf(_number(args, "strength", 1.0), 0.0, 1.0)
+	var strength: float = clampf(DevState.number_at(args, "strength", 1.0), 0.0, 1.0)
 	_send(action, true, strength)
 	_log.call("input", "Pressed action: %s" % action, {"action": action, "strength": strength})
 	var data: Dictionary = {
@@ -153,8 +169,8 @@ func _cmd_tap(args: Dictionary) -> Dictionary:
 	if not error.is_empty():
 		return DevCommand.reply(false, error)
 	var action: String = args["action"]
-	var seconds: float = maxf(0.0, _number(args, "hold_seconds", 0.0))
-	var strength: float = clampf(_number(args, "strength", 1.0), 0.0, 1.0)
+	var seconds: float = maxf(0.0, DevState.number_at(args, "hold_seconds", 0.0))
+	var strength: float = clampf(DevState.number_at(args, "strength", 1.0), 0.0, 1.0)
 	var data: Dictionary = {"action": action, "hold_seconds": seconds, "strength": strength}
 	_log.call("input", "Tapped action: %s" % action, data)
 	# Not awaited: the reply goes out now and the release follows on a later frame.
@@ -197,7 +213,7 @@ func _cmd_sequence(args: Dictionary) -> Dictionary:
 		if step.has("error"):
 			return DevCommand.reply(false, str(step["error"]))
 		steps.append(step)
-	var timeout: float = _number(args, "timeout", DEFAULT_TIMEOUT_SECONDS)
+	var timeout: float = DevState.number_at(args, "timeout", DEFAULT_TIMEOUT_SECONDS)
 	if is_nan(timeout) or timeout <= 0.0:
 		return DevCommand.reply(false, "'timeout' must be a number greater than zero")
 
@@ -233,23 +249,20 @@ func _action_error(args: Dictionary) -> String:
 		var listing: String = "devtools.py input list (MCP: input_actions)"
 		return "Unknown action: %s. List them: %s." % [action, listing]
 	for key: String in ["strength", "hold_seconds", "seconds"]:
-		if is_nan(_number(args, key, 0.0)):
+		if is_nan(DevState.number_at(args, key, 0.0)):
 			return "'%s' must be a number" % key
 	return ""
 
 
-## The number at `key`, `fallback` when absent, NAN when it is not a number.
-func _number(args: Dictionary, key: String, fallback: float) -> float:
-	if not args.has(key):
-		return fallback
-	var value: Variant = args[key]
-	if not DevState.is_number(value):
-		return NAN
-	var number: float = value
-	return number
+## Sends one press or release of `action` now, as every input command and step does. The
+## tick schedule (dev_tools_schedule.gd) calls it at the edge of a physics step.
+func send(action: String, pressed: bool, strength: float = 1.0) -> void:
+	_send(action, pressed, strength)
 
 
 func _send(action: String, pressed: bool, strength: float = 1.0) -> void:
+	if _recorder.is_valid():
+		_recorder.call(action, pressed, strength if pressed else 0.0)
 	var event: InputEventAction = InputEventAction.new()
 	event.action = action
 	event.pressed = pressed
@@ -310,9 +323,9 @@ func _parse_step(raw_step: Variant, index: int) -> Dictionary:
 	if ACTION_STEPS.has(type):
 		problems.append(_action_error(raw))
 		step["action"] = raw.get("action")
-		step["strength"] = clampf(_number(raw, "strength", 1.0), 0.0, 1.0)
+		step["strength"] = clampf(DevState.number_at(raw, "strength", 1.0), 0.0, 1.0)
 	if TIMED_STEPS.has(type):
-		var seconds: float = _number(raw, "seconds", 0.0 if type == STEP_TAP else NAN)
+		var seconds: float = DevState.number_at(raw, "seconds", 0.0 if type == STEP_TAP else NAN)
 		step["seconds"] = seconds
 		if is_nan(seconds) or seconds < 0.0:
 			problems.append("'%s' requires 'seconds' (a number, zero or more)" % type)

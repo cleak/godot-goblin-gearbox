@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+import uuid
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,10 +20,12 @@ import pytest
 from _gate_fixtures import (
     PLATFORM,
     clean_env,
+    link_folder,
     linux_only,
     not_as_root,
     real_godot,
     takes_no_new_file,
+    unlink_folder,
     user_data_env,
 )
 from _legacy_console import LegacyConsole
@@ -75,6 +78,13 @@ EVERY_COMMAND: tuple[list[str], ...] = (
     ["input", "clear"],
     ["input", "list"],
     ["input", "sequence", "steps.json"],
+    ["input", "schedule", "ticks.json"],
+    ["input", "cancel"],
+    ["capabilities"],
+    ["snapshot"],
+    ["events"],
+    ["trace-start"],
+    ["trace-stop"],
 )
 
 
@@ -1151,6 +1161,236 @@ class SequenceTests(unittest.TestCase):
         outcome, sent = self.run_sequence([started, ended, devtools.NoResponseError("gone")])
         self.assertEqual(outcome, devtools.EXIT_FAILED)
         self.assertEqual(sent[-1], "input_clear")
+
+
+def sent_to(send: object) -> list[str]:
+    """The command names a patched send_command was called with, in order."""
+    return [call.args[1] for call in send.call_args_list]
+
+
+def test_a_mailbox_that_takes_no_status_command_still_gets_the_inputs_cleared(
+    tmp_path: Path,
+) -> None:
+    """The sequence started and goes on in the game: the client that can no longer ask
+    about it tries to release what it holds, and reports the error it met."""
+    file = tmp_path / "sequence.json"
+    file.write_text('{"steps": [{"type": "clear"}]}', encoding="utf-8")
+    args = namespace(file=str(file), timeout=1.0)
+    started = {"success": True, "message": "started", "data": {"sequence_id": "seq"}}
+    cleared = {"success": True, "message": "cleared", "data": {}}
+    refusal = devtools.UsageError("cannot write the mailbox")
+    asked = ["input_sequence", "input_sequence_status", "input_clear"]
+    for replies, sent in (
+        ([started, refusal, cleared], asked),
+        # A cleanup that fails as well does not replace the error.
+        ([started, refusal, devtools.UsageError("still not")], asked),
+        # A sequence that never reached the mailbox holds nothing: no cleanup, one line.
+        ([refusal], ["input_sequence"]),
+    ):
+        with (
+            patch.object(devtools, "send_command", side_effect=replies) as send,
+            patch.object(devtools.time, "sleep"),
+            redirect_stdout(io.StringIO()),
+            redirect_stderr(io.StringIO()),
+            pytest.raises(devtools.UsageError) as raised,
+        ):
+            devtools.cmd_input_sequence(args, PROJECT_ROOT)
+        assert raised.value is refusal
+        assert sent_to(send) == sent
+
+
+SCHEDULE_STARTED = {"success": True, "message": "started", "data": {"schedule_id": "run"}}
+SCHEDULE_CANCELLED = {"success": True, "message": "Schedule run cancelled", "data": {}}
+
+
+def run_schedule_with(responses: list, timeout: float = 1.0) -> tuple[object, object]:
+    """devtools.run_schedule against scripted replies: (its reply or its error, the
+    patched send_command)."""
+    outcome: object
+    with (
+        patch.object(devtools, "send_command", side_effect=responses) as send,
+        patch.object(devtools.time, "sleep"),
+        redirect_stderr(io.StringIO()),
+    ):
+        try:
+            outcome = devtools.run_schedule(PROJECT_ROOT, {"clock": "active_tick"}, timeout)
+        except (devtools.NoResponseError, devtools.UsageError) as error:
+            outcome = error
+    return outcome, send
+
+
+def test_the_start_of_a_schedule_may_take_as_long_as_the_schedule() -> None:
+    """The game answers `input_schedule` once the fixture ran. A client that gave up
+    after the 30 s of any other command left a schedule of 120 s running unwatched."""
+    passed = {
+        "success": True,
+        "message": "Schedule run completed",
+        "data": {"schedule_id": "run", "status": "passed"},
+    }
+    for budget, waited in ((120.0, 120.0), (5.0, devtools.DEFAULT_TIMEOUT_SECONDS)):
+        outcome, send = run_schedule_with([SCHEDULE_STARTED, passed], budget)
+        assert outcome == passed
+        start = send.call_args_list[0]
+        assert (start.args[1], start.args[2]["timeout"]) == ("input_schedule", budget)
+        assert start.kwargs.get("timeout", devtools.DEFAULT_TIMEOUT_SECONDS) == waited
+
+
+def test_a_schedule_whose_start_goes_unanswered_is_cancelled() -> None:
+    """The game may have taken the command and be in the fixture still: the client that
+    stops waiting says so to the game, and reports the silence it met."""
+    silence = devtools.NoResponseError("no reply to 'input_schedule' after 120s")
+    outcome, send = run_schedule_with([silence, SCHEDULE_CANCELLED], 120.0)
+    assert outcome is silence
+    assert sent_to(send) == ["input_schedule", "input_schedule_cancel"]
+    # Nothing reached a mailbox nobody made, or one that cannot be written: nothing to end.
+    for unsent in (devtools.NoMailboxError("no game"), devtools.UsageError("cannot write")):
+        outcome, send = run_schedule_with([unsent], 120.0)
+        assert outcome is unsent
+        assert sent_to(send) == ["input_schedule"]
+
+
+def test_a_mailbox_that_takes_no_status_command_still_gets_the_schedule_cancelled() -> None:
+    refusal = devtools.UsageError("cannot write the mailbox")
+    asked = ["input_schedule", "input_schedule_status", "input_schedule_cancel"]
+    outcome, send = run_schedule_with([SCHEDULE_STARTED, refusal, SCHEDULE_CANCELLED])
+    assert outcome is refusal
+    assert sent_to(send) == asked
+    # A cancellation that fails as well does not replace the error.
+    again = devtools.UsageError("still not")
+    outcome, send = run_schedule_with([SCHEDULE_STARTED, refusal, again])
+    assert outcome is refusal
+    assert sent_to(send) == asked
+
+
+def test_the_cancel_after_a_lost_schedule_names_that_schedule() -> None:
+    """By the time the client cancels, its schedule may be over and another client's may
+    run: a cancel that names none ended that one, and released what it held."""
+    refusal = devtools.UsageError("cannot write the mailbox")
+    for lost in (refusal, devtools.NoResponseError("no reply to 'input_schedule_status'")):
+        outcome, send = run_schedule_with([SCHEDULE_STARTED, lost, SCHEDULE_CANCELLED])
+        assert outcome is lost
+        cancel = send.call_args_list[-1]
+        assert cancel.args[1:] == ("input_schedule_cancel", {"schedule_id": "run"})
+    # A start that went unanswered: the client chose the schedule's name before it asked,
+    # so the cancel names that schedule too, and ends none that another client runs.
+    silence = devtools.NoResponseError("no reply to 'input_schedule' after 120s")
+    _outcome, send = run_schedule_with([silence, SCHEDULE_CANCELLED], 120.0)
+    start, cancel = send.call_args_list[0], send.call_args_list[-1]
+    chosen = start.args[2]["schedule_id"]
+    assert len(chosen) == 16 and set(chosen) <= set("0123456789abcdef")
+    assert cancel.args[1:] == ("input_schedule_cancel", {"schedule_id": chosen})
+    # Each start has a name of its own.
+    _outcome, again = run_schedule_with([silence, SCHEDULE_CANCELLED], 120.0)
+    assert again.call_args_list[0].args[2]["schedule_id"] != chosen
+
+
+def stop_trace(project: Path, trace: dict, output: str | None = None) -> str:
+    """Run `trace-stop` against a game that answers with `trace`; what it printed."""
+    reply = {"success": True, "message": "Recording stopped", "data": trace}
+    out = io.StringIO()
+    with (
+        patch.object(devtools, "send_command", return_value=reply),
+        redirect_stdout(out),
+        redirect_stderr(io.StringIO()),
+    ):
+        assert devtools.cmd_trace_stop(namespace(output=output), project) == devtools.EXIT_OK
+    return out.getvalue()
+
+
+def saved_traces(project: Path) -> list[str]:
+    """The first input of each trace under artifacts/traces/, sorted."""
+    folder = project / "artifacts" / devtools.TRACE_FOLDER
+    return sorted(json.loads(path.read_text("utf-8"))["inputs"][0] for path in folder.iterdir())
+
+
+def test_two_traces_stopped_in_the_same_second_are_two_files(tmp_path: Path) -> None:
+    """Two sessions of one project share artifacts/traces/: the second recording took
+    the name of the first, and replaced it."""
+    with patch.object(devtools.time, "gmtime", return_value=time.gmtime(0)):
+        first = stop_trace(tmp_path, {"inputs": ["first"]})
+        second = stop_trace(tmp_path, {"inputs": ["second"]})
+    assert saved_traces(tmp_path) == ["first", "second"]
+    assert first.splitlines()[0] != second.splitlines()[0]
+    assert first.startswith(f"Trace saved: {tmp_path.resolve() / 'artifacts' / 'traces'}")
+
+
+def test_a_default_trace_name_never_replaces_a_file(tmp_path: Path) -> None:
+    """Even the name another recording was given by chance: the trace takes another."""
+    same, other = uuid.UUID(hex="1" * 32), uuid.UUID(hex="2" * 32)
+    with (
+        patch.object(devtools.time, "gmtime", return_value=time.gmtime(0)),
+        patch.object(devtools.uuid, "uuid4", side_effect=[same, same, other]),
+    ):
+        stop_trace(tmp_path, {"inputs": ["first"]})
+        said = stop_trace(tmp_path, {"inputs": ["second"]})
+    assert saved_traces(tmp_path) == ["first", "second"]
+    assert said.splitlines()[0].endswith(f"_{other.hex[:8]}.json")
+    # A file the caller names is the caller's to replace.
+    for inputs in ("third", "fourth"):
+        stop_trace(tmp_path, {"inputs": [inputs]}, output="artifacts/mine.json")
+    mine = json.loads((tmp_path / "artifacts" / "mine.json").read_text("utf-8"))
+    assert mine["inputs"] == ["fourth"]
+    assert saved_traces(tmp_path) == ["first", "second"]
+
+
+def test_a_trace_is_never_saved_through_a_link_that_leaves_artifacts(tmp_path: Path) -> None:
+    """artifacts/traces/ as a link to another folder: the default file would be written
+    there, where `--output` with the same path was refused. Refused before the recording
+    is stopped, so nothing is lost."""
+    project, elsewhere = tmp_path / "game", tmp_path / "elsewhere"
+    (project / "artifacts").mkdir(parents=True)
+    elsewhere.mkdir()
+    link = project / "artifacts" / devtools.TRACE_FOLDER
+    link_folder(link, elsewhere)
+    artifacts = (project / "artifacts").resolve()
+    try:
+        for output, said in (
+            (None, f"leads out of {artifacts}, to {elsewhere.resolve()}"),
+            ("artifacts/traces/mine.json", f"--output must name a file under {artifacts}, got"),
+        ):
+            with (
+                patch.object(devtools, "send_command") as send,
+                pytest.raises(devtools.UsageError) as refused,
+            ):
+                devtools.cmd_trace_stop(namespace(output=output), project)
+            send.assert_not_called()
+            assert said in str(refused.value)
+        assert list(elsewhere.iterdir()) == []
+    finally:
+        unlink_folder(link)
+
+
+def test_a_trace_that_cannot_be_saved_is_not_lost(tmp_path: Path) -> None:
+    """The game lets go of a recording when it answers `trace_stop`: a save that failed
+    after that ended in a traceback, and the recording was nowhere. The whole trace goes
+    to stdout instead, the one copy there is, and the error says so."""
+    project = tmp_path / "game"
+    (project / "artifacts").mkdir(parents=True)
+    trace = {"inputs": ["only"], "ticks": 3}
+    whole = trace | {"addon_sha256": devtools.addon_digest(project)}
+    # A file stands where the folder of the traces would be made, and a folder where
+    # --output names a file: neither save can be written.
+    (project / "artifacts" / devtools.TRACE_FOLDER).write_text("", encoding="utf-8")
+    (project / "artifacts" / "mine.json").mkdir()
+    for output in (None, "artifacts/mine.json"):
+        for as_json in (False, True):
+            reply = {"success": True, "message": "Recording stopped", "data": dict(trace)}
+            out = io.StringIO()
+            with (
+                patch.object(devtools, "send_command", return_value=reply),
+                redirect_stdout(out),
+                pytest.raises(devtools.UsageError) as unsaved,
+            ):
+                devtools.cmd_trace_stop(SimpleNamespace(json=as_json, output=output), project)
+            assert str(unsaved.value).startswith("cannot save the trace to ")
+            assert str(unsaved.value).endswith(
+                ": the recording is stopped and the game holds it no more. The whole trace "
+                "was printed to stdout"
+            )
+            # Nothing else is on stdout: it is the trace, or with --json the reply.
+            printed = json.loads(out.getvalue())
+            assert (printed["data"] if as_json else printed) == whole
+            assert "Trace saved" not in out.getvalue()
 
 
 def test_a_log_row_outside_the_console_code_page_is_printed_not_a_traceback(

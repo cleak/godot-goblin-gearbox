@@ -42,6 +42,10 @@ Windows and Linux; written for macOS and never run there. Linux without a displa
 | `performance` | FPS, frame times, memory, draw calls, node counts |
 | `validate`, `validate-all` | Load and instantiate scenes; `--strict` fails on warnings too |
 | `call <name> [key=value ...]` | A command the game registered with `DevTools.register_handler` |
+| `capabilities` | What this game and build support, and why each missing thing is off |
+| `snapshot`, `events` | The clocks, the game's registered state and a digest of it; the game's own events after a cursor |
+| `input schedule <file>`, `input cancel` | Inputs for named simulation steps, checkpoints after named steps; a paused game ends it as `blocked` |
+| `trace-start`, `trace-stop` | Record the inputs sent, with snapshots, as a trace that can be played again |
 | `logs`, `quit` | The DevTools log; close the game |
 | `set-state`, `run-method` | Refused unless `devtools/allow_mutation=true` |
 

@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "description": "One broken rule each: the test named with it must fail by a failed assertion.",
+  "mutants": [
+    {
+      "id": "move-does-not-count",
+      "file": "scripts/core/board.gd",
+      "find": "\tmoves += 1\n",
+      "replace": "\tmoves += 0\n",
+      "fault": "accounting",
+      "critical": true,
+      "requirements": ["P01-R01"],
+      "tests": ["test/unit/test_board.gd", "test/unit/test_game.gd"]
+    },
+    {
+      "id": "edge-lets-you-out",
+      "file": "scripts/core/board.gd",
+      "find": "\tif not contains(target):\n",
+      "replace": "\tif false:\n",
+      "fault": "boundary",
+      "critical": true,
+      "requirements": ["P01-R02"],
+      "tests": ["test/unit/test_board.gd", "test/property/test_board_properties.gd"]
+    },
+    {
+      "id": "toggle-only-lights",
+      "file": "scripts/core/board.gd",
+      "find": "\t_lamps[player] = not _lamps[player]\n",
+      "replace": "\t_lamps[player] = true\n",
+      "fault": "state",
+      "critical": true,
+      "requirements": ["P01-R03"],
+      "tests": ["test/unit/test_board.gd"]
+    },
+    {
+      "id": "toggle-anywhere-succeeds",
+      "file": "scripts/core/board.gd",
+      "find": "\tif not _lamps.has(player):\n\t\treturn false\n",
+      "replace": "\tif not _lamps.has(player):\n\t\treturn true\n",
+      "fault": "failed-operation",
+      "critical": true,
+      "requirements": ["P01-R03"],
+      "tests": ["test/unit/test_board.gd"]
+    },
+    {
+      "id": "all-lit-with-one-lamp",
+      "file": "scripts/core/board.gd",
+      "find": "lit_count() == _lamps.size()",
+      "replace": "lit_count() >= 1",
+      "fault": "boundary",
+      "critical": true,
+      "requirements": ["P01-R04"],
+      "tests": ["test/unit/test_board.gd"]
+    },
+    {
+      "id": "pause-lets-moves-through",
+      "file": "scripts/game/game.gd",
+      "find": "\tif paused:\n\t\treturn\n",
+      "replace": "\tif false:\n\t\treturn\n",
+      "fault": "mode",
+      "critical": true,
+      "requirements": ["P01-R05"],
+      "tests": ["test/unit/test_game.gd"]
+    }
+  ]
+}

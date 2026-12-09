@@ -476,6 +476,10 @@ DOC_PAGES = [
     "docs/provenance.md",
     "docs/slop.md",
     "docs/tools.md",
+    "docs/verification.md",
+    "docs/verification-roles.md",
+    "docs/verification-tools.md",
+    "spec/current.md",
     "addons/agent_devtools/README.md",
     "tools/visual_diff/README.md",
 ]

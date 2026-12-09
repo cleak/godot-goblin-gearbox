@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "The owner's authorization: what one candidate may change that it otherwise may not. Kept outside the project",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "by"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "by": {"type": "string", "minLength": 1},
+    "note": {"type": "string"},
+    "paths": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "sha256", "reason"],
+        "properties": {
+          "path": {"type": "string", "minLength": 1},
+          "sha256": {"type": "string", "pattern": "^([0-9a-f]{64}|deleted)$"},
+          "reason": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    "retired_tests": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["test", "reason"],
+        "properties": {
+          "test": {"type": "string", "pattern": "^[^:]+\\.gd::test_[A-Za-z0-9_]+$"},
+          "reason": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    "equivalent_mutants": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "rationale"],
+        "properties": {
+          "id": {"type": "string", "minLength": 1},
+          "rationale": {"type": "string", "minLength": 1}
+        }
+      }
+    }
+  }
+}

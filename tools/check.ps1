@@ -6,6 +6,7 @@
 #   pwsh ./tools/check.ps1 -Changed          # the quick run: see below
 #   pwsh ./tools/check.ps1 -Fix              # gdformat rewrites files, then everything runs
 #   pwsh ./tools/check.ps1 -Path scripts/x.gd   # narrow the lint and type check to a path
+#   pwsh ./tools/check.ps1 -Report artifacts/check/report.json   # the run as JSON too
 #
 # Gates, in this order. A failure never stops the run:
 #   ascii          tools/test_scripts_ascii.ps1   PowerShell scripts are BOM-less ASCII
@@ -66,9 +67,24 @@
 # A project with a pyproject.toml and no .venv yet gets one `uv sync` first:
 # the lint gate needs gdtoolkit from it.
 #
+# -Report <file> writes the same run as one JSON object, for tools/verify.py and
+# for a program of your own: the switches given, the Godot used, and per gate its
+# command, exit code, result, seconds, detail and log file. What is printed and
+# the exit code stay as they are, with one exception: a report that cannot be
+# written once the gates have run (a full disk, a folder in its place) is one more
+# line and exit 2, whatever the gates said. The file must lie inside the project,
+# and only a file an earlier -Report wrote is replaced. With it the tests leave
+# what ran beside the gate logs: artifacts/check/gdunit/ (gdUnit4's results.xml),
+# or with -Changed artifacts/check/tests.json (tools/test_shards.py --inventory);
+# the report is none of these files, nor a gate's log. They are this checkout's
+# only copy: a -Report run starts by deleting them, so two of them in one checkout
+# must not overlap (one check at a time per checkout, one worktree per agent). A
+# run without -Report leaves them alone. Fields: docs/verification-tools.md.
+#
 # Exit codes: 0 = no gate failed, 1 = a gate failed, 2 = it could not run as
-# asked: a bad -Path, an unreadable kit.json, or a PowerShell older than 7. An
-# unknown switch is PowerShell's own error: exit 1, nothing runs.
+# asked: a bad -Path or -Report, an unreadable kit.json, or a PowerShell older than 7;
+# or, after the gates, the -Report file could not be written. An unknown switch is
+# PowerShell's own error: exit 1, nothing runs.
 #
 # No "#Requires -Version 7" on purpose: started from Windows PowerShell 5.1 this
 # script says to use pwsh in one line (the stock refusal is five and names no fix).
@@ -82,7 +98,9 @@ param(
     # Longest one gate may run (the tests keep their own timeout).
     [int]$GateTimeoutSeconds = 900,
     # Passed to tools/test.ps1 when above 0.
-    [int]$TestTimeoutSeconds = 0
+    [int]$TestTimeoutSeconds = 0,
+    # Where the run is also written as JSON; "" writes none.
+    [string]$Report = ""
 )
 
 if ($PSVersionTable.PSVersion.Major -lt 7) {
@@ -115,6 +133,53 @@ if ($Path) {
         Write-Host "check: -Path: $($_.Exception.Message)" -ForegroundColor Red
         exit 2
     }
+}
+
+$reportTool = "check.ps1"
+$reportFile = ""
+# Where the tests of a -Report run leave what ran (project-relative), beside the
+# gate logs: gdUnit4's reports from tools/test.ps1, or with -Changed the inventory
+# of tools/test_shards.py.
+$gdunitReports = "artifacts/check/gdunit"
+$shardReport = "artifacts/check/tests.json"
+if ($Report) {
+    # This tool writes its own files and nobody else's: a report lies inside the
+    # project and replaces only a report.
+    $asked = if ([System.IO.Path]::IsPathRooted($Report)) { $Report } else { Join-Path $projectRoot $Report }
+    $reportFile = [System.IO.Path]::GetFullPath($asked)
+    $inProject = Test-KitPathInProject $reportFile
+    # Nor is it one of the files this run writes itself: the report would replace
+    # the evidence it points to, or a gate's log.
+    $reportPlace = if ($inProject) { ConvertTo-KitRelativePath $reportFile } else { "" }
+    $logFolder = "artifacts/check/"
+    $comparison = Get-KitPathComparison
+    $ownFile = $reportPlace.Equals($shardReport, $comparison) -or
+        $reportPlace.Equals($gdunitReports, $comparison) -or
+        $reportPlace.StartsWith("$gdunitReports/", $comparison) -or
+        ($reportPlace.StartsWith($logFolder, $comparison) -and $reportPlace.EndsWith(".log", $comparison) -and
+            $reportPlace.LastIndexOf('/') -eq $logFolder.Length - 1)
+    $reportProblem = ""
+    if (-not $inProject) {
+        $reportProblem = "must name a file inside the project: $Report"
+    } elseif ($ownFile) {
+        $reportProblem = "must not name a file this run writes itself " +
+            "($shardReport, $gdunitReports/, $logFolder<gate>.log): $Report"
+    } elseif (Test-Path -LiteralPath $reportFile -PathType Container) {
+        $reportProblem = "must name a file, not a folder: $Report"
+    } elseif (Test-Path -LiteralPath $reportFile -PathType Leaf) {
+        $held = $null
+        try { $held = Get-Content -LiteralPath $reportFile -Raw | ConvertFrom-Json } catch { }
+        if ($null -eq $held -or $held.tool -ne $reportTool) {
+            $reportProblem = "would replace a file that is not a check report: $Report"
+        }
+    }
+    if ($reportProblem) {
+        Write-Host "check: -Report $reportProblem" -ForegroundColor Red
+        exit 2
+    }
+    # Gone before the run: a run that dies must not leave the last run's verdict
+    # (tools/test_shards.py --inventory does the same).
+    Remove-Item -LiteralPath $reportFile -Force -ErrorAction SilentlyContinue
 }
 
 $artifacts = Join-Path $projectRoot "artifacts"
@@ -184,9 +249,22 @@ function Add-GateResult {
         [ValidateSet("pass", "FAIL", "skipped")][string]$Status,
         [string]$Detail = "",
         [string]$Output = "",
-        [double]$Seconds = -1
+        [double]$Seconds = -1,
+        # For -Report: what was started and how it ended. A gate decided without
+        # starting anything has no command and no exit code; one whose program
+        # could not be started has the command it tried and no exit code. Any
+        # number can be a real exit code (a crash on Windows is below 0), so
+        # "none" is the parameter left out, never a value of it.
+        [string[]]$Command = @(),
+        [int]$ExitCode = 0,
+        [switch]$TimedOut
     )
-    $results.Add([PSCustomObject]@{ Gate = $Name; Result = $Status; Seconds = $Seconds; Detail = $Detail })
+    $results.Add([PSCustomObject]@{
+            Gate = $Name; Result = $Status; Seconds = $Seconds; Detail = $Detail
+            Command = $Command; TimedOut = [bool]$TimedOut
+            ExitCode = if ($PSBoundParameters.ContainsKey("ExitCode")) { $ExitCode } else { $null }
+            HasLog = [bool]$Output.Trim(); Ended = [DateTime]::UtcNow
+        })
     $took = if ($Seconds -ge 0) { " ({0:0.0}s)" -f $Seconds } else { "" }
     $color = switch ($Status) { "pass" { "Green" } "FAIL" { "Red" } default { "DarkGray" } }
     $suffix = if ($Status -eq "skipped" -and $Detail) { ": $Detail" } else { "" }
@@ -241,7 +319,8 @@ function Invoke-Gate {
         $run = Invoke-KitProcess -FilePath $FilePath -Arguments $Arguments `
             -WorkingDirectory $projectRoot -TimeoutSeconds $TimeoutSeconds -Environment $Environment
     } catch {
-        Add-GateResult -Name $Name -Status "FAIL" -Detail "could not start" -Output $_.Exception.Message
+        Add-GateResult -Name $Name -Status "FAIL" -Detail "could not start" -Output $_.Exception.Message `
+            -Command (@($FilePath) + $Arguments)
         return
     }
     # Colour codes (gdUnit4 prints them) are noise in a log.
@@ -284,7 +363,8 @@ function Invoke-Gate {
         }
         if (-not $detail) { $detail = $lastLine }
     }
-    Add-GateResult -Name $Name -Status $status -Detail $detail -Output $output -Seconds $run.Seconds
+    Add-GateResult -Name $Name -Status $status -Detail $detail -Output $output -Seconds $run.Seconds `
+        -Command (@($FilePath) + $Arguments) -ExitCode $run.Code -TimedOut:$run.TimedOut
 }
 
 function Invoke-ScriptGate {
@@ -412,6 +492,7 @@ function Invoke-PythonGate {
 }
 
 $started = [System.Diagnostics.Stopwatch]::StartNew()
+$runStarted = [DateTime]::UtcNow
 Write-Host "check: $projectRoot" -ForegroundColor Cyan
 if ($godot) {
     Write-Host "Godot: $godot" -ForegroundColor DarkGray
@@ -581,7 +662,16 @@ if (-not (Test-Path -LiteralPath (Join-Path $projectRoot "AGENTS.md") -PathType 
         -ExitDetails @{ 2 = "tools/check_agents_md.py could not run as asked (usage)" }
 }
 
-# The test tools carry their own timeouts.
+# The test tools carry their own timeouts. With -Report they leave what ran where the
+# report says (project-relative): never a file an earlier run wrote, so a -Report run
+# starts without one. A run without -Report writes none and deletes none: the report of
+# an earlier run still names what is there.
+$testEvidence = $null
+if ($reportFile) {
+    foreach ($stale in @($gdunitReports, $shardReport)) {
+        Remove-Item -LiteralPath (Join-Path $projectRoot $stale) -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
 if ($SkipTests) {
     Add-GateResult -Name "tests" -Status "skipped" -Detail "-SkipTests"
 } elseif ($Changed) {
@@ -594,13 +684,22 @@ if ($SkipTests) {
         # last line is a list of slow suites). A change that selects no suite ran
         # no test: skipped, not passed.
         $ran = '(?m)^.*\d+ suites?, \d+ test cases.*$'
-        Invoke-Gate -Name "tests" -FilePath $uv -Arguments @("run", "python", "tools/test_shards.py") `
+        [string[]]$shardArgs = @("run", "python", "tools/test_shards.py")
+        if ($reportFile) {
+            $testEvidence = [ordered]@{ runner = "test_shards.py"; report = $shardReport }
+            $shardArgs += @("--inventory", $shardReport)
+        }
+        Invoke-Gate -Name "tests" -FilePath $uv -Arguments $shardArgs `
             -TimeoutSeconds 0 -DetailPattern $ran -FailDetailPattern $ran -LastLineOnFail `
             -NothingPattern '(?m)^No suites to run' -NothingDetail "-Changed: the change selects no suite"
     }
 } else {
     [string[]]$testArgs = @()
     if ($TestTimeoutSeconds -gt 0) { $testArgs = @("-TimeoutSeconds", "$TestTimeoutSeconds") }
+    if ($reportFile) {
+        $testEvidence = [ordered]@{ runner = "test.ps1"; reports = $gdunitReports }
+        $testArgs += @("-ReportDirectory", $gdunitReports)
+    }
     Invoke-ScriptGate -Name "tests" -Script "test.ps1" -Arguments $testArgs -TimeoutSeconds 0 `
         -ExitDetails @{ 2 = "Godot not found" }
 }
@@ -627,6 +726,60 @@ $counts = "$($passed.Count) passed, $($failed.Count) failed, $($skippedGates.Cou
 Write-Host ""
 if ($changeNote) {
     Write-Host "-Changed: $changeNote. A full check.ps1 covers the rest." -ForegroundColor Yellow
+}
+$exitCode = if ($failed.Count -gt 0) { 1 } else { 0 }
+if ($reportFile) {
+    # Invariant: in a format string ':' is the culture's time separator, and the year its calendar's.
+    $invariant = [Globalization.CultureInfo]::InvariantCulture
+    $stamp = "yyyy-MM-ddTHH:mm:ss.fffZ"
+    $gateRows = foreach ($result in $results) {
+        $log = if ($result.HasLog) { "artifacts/check/$($result.Gate).log" } else { "" }
+        [ordered]@{
+            name      = $result.Gate
+            result    = $result.Result
+            seconds   = if ($result.Seconds -ge 0) { $result.Seconds } else { $null }
+            detail    = $result.Detail
+            command   = @($result.Command)
+            exit_code = $result.ExitCode
+            timed_out = $result.TimedOut
+            ended     = $result.Ended.ToString($stamp, $invariant)
+            log       = $log
+        }
+    }
+    $document = [ordered]@{
+        schema_version = 1
+        tool           = $reportTool
+        project        = $projectRoot
+        started        = $runStarted.ToString($stamp, $invariant)
+        ended          = [DateTime]::UtcNow.ToString($stamp, $invariant)
+        seconds        = [Math]::Round($started.Elapsed.TotalSeconds, 1)
+        arguments      = [ordered]@{
+            fix                  = [bool]$Fix
+            skip_tests           = [bool]$SkipTests
+            changed              = [bool]$Changed
+            path                 = $Path
+            gate_timeout_seconds = $GateTimeoutSeconds
+            test_timeout_seconds = $TestTimeoutSeconds
+        }
+        godot          = $godot
+        verdict        = if ($exitCode -eq 0) { "passed" } else { "failed" }
+        exit_code      = $exitCode
+        counts         = [ordered]@{
+            passed = $passed.Count; failed = $failed.Count; skipped = $skippedGates.Count
+        }
+        change_note    = $changeNote
+        gates          = @($gateRows)
+        tests          = $testEvidence
+    }
+    try {
+        [System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($reportFile)) | Out-Null
+        # ASCII only: the reader need not guess a code page.
+        [System.IO.File]::WriteAllText($reportFile, ($document | ConvertTo-Json -Depth 6 -EscapeHandling EscapeNonAscii) + "`n")
+    } catch {
+        # A verdict nobody can read back is no verdict for the program that asked for it.
+        Write-Host "check: -Report could not be written: $($_.Exception.Message)" -ForegroundColor Red
+        exit 2
+    }
 }
 if ($failed.Count -gt 0) {
     Write-Host "check: FAILED ($(($failed | ForEach-Object { $_.Gate }) -join ', ')): $counts" -ForegroundColor Red

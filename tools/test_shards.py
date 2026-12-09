@@ -22,6 +22,19 @@ collide. Nothing needs configuring: a fresh project just runs.
   `test\\unit` are the same folder on every system; an absolute path is read as this
   system writes it.
 - "Heavy" is a suite recorded at `--heavy-seconds` or more, or on the slow list.
+- One suite path with `--case test_x` (may be repeated) runs only those test functions
+  of it. Not for a suite that also runs inherited tests, and never a run of nothing:
+  without that one path, or when a mode leaves the suite out, it is a usage error.
+
+`--inventory FILE` also writes the run as JSON: its mode and settings, the suites and test
+functions found, chosen (each with the reason) and run, and every failed case
+(tools/ci/suite_inventory.py; docs/verification-tools.md lists the fields). It is written
+however the run ends, a stopped one included: that one holds what the shards that had
+finished reported. Only a usage or setup error (exit 2) writes none, and the file an
+earlier run left is gone all the same: no file means the runner could not run, which a
+reader tells from a run that ran no test (tools/verification/runner.py load_error). It
+replaces only a file an earlier `--inventory` wrote, and is none of this tool's other
+files (`--timings`, `--slow-list`, `--always-list`, `--write-timings`).
 
 What a suite is (tools/ci/suites.py): a .gd file whose bases reach GdUnitTestSuite, by
 any header gdUnit4 accepts (`extends GdUnitTestSuite`, `class_name X extends ...`,
@@ -114,6 +127,7 @@ import godot_binary  # noqa: E402
 import kit_config  # noqa: E402
 import select_suites  # noqa: E402
 import slot_pool  # noqa: E402
+import suite_inventory  # noqa: E402
 import suites as suite_rules  # noqa: E402
 
 # No function here is named test_*, no class Test*: pytest takes this file for a test
@@ -139,6 +153,9 @@ MIN_SHARD_SECONDS = 8.0
 CASE_TIMINGS_FROM = 5.0
 # gdUnit4 exits 0 after these, so the output has to be read.
 FATAL_OUTPUT = re.compile(r"No test cases found|SCRIPT ERROR|Parse Error|Failed to load script")
+# How the reason of a shard that broke that way ends (shard_failure). A reader of an
+# --inventory file tells such a shard by it: tools/verification/runner.py script_errors.
+FATAL_MARK = " in output"
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 GDUNIT_TOOL = "res://addons/gdUnit4/bin/GdUnitCmdTool.gd"
 # gdUnit4's exit codes: 0 pass, 100 failures, 101 passed with warnings (orphan nodes).
@@ -150,7 +167,11 @@ EXIT_TIMEOUT = 124
 USER_DATA_VARIABLE = {"windows": "APPDATA", "macos": "HOME"}
 # Signals that end a run; the exit code is 128 + the signal's number. SIGINT is Ctrl+C.
 STOP_SIGNALS = ("SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT")
+# What an --inventory file says it was written by: --inventory replaces only such a file.
+REPORT_TOOL = "test_shards.py"
 INTERRUPTED = "Stopped by Ctrl+C."
+# The reason of a shard that had not ended when its run was stopped, for --inventory.
+SHARD_STOPPED = "the run was stopped before it ended"
 
 
 @dataclass
@@ -180,6 +201,10 @@ class SuiteResult:
     cases: dict[str, float] = field(default_factory=dict)
     # "test name: first line of the message" per failed or errored case.
     failed: list[str] = field(default_factory=list)
+    # Test function -> "passed", "skipped", "failed" or "error": the worst of its cases.
+    outcomes: dict[str, str] = field(default_factory=dict)
+    # One row per failed or errored case, for --inventory: {"case", "kind", "detail"}.
+    problems: list[dict[str, str]] = field(default_factory=list)
 
 
 def local_path(suite: str) -> Path:
@@ -393,7 +418,7 @@ def shard_failure(code: int, output: str) -> str | None:
     """Why a finished shard failed, or None when it passed."""
     fatal = FATAL_OUTPUT.search(output)
     if fatal:
-        return f"'{fatal.group(0)}' in output"
+        return f"'{fatal.group(0)}'{FATAL_MARK}"
     if code not in GDUNIT_PASS:
         return f"exit {code}"
     return None
@@ -466,12 +491,24 @@ def parse_results(report_dir: Path) -> list[SuiteResult]:
             path = f"res://{package}/{suite.get('name')}.gd".replace("res:///", "res://")
             cases: dict[str, float] = {}
             failed: list[str] = []
+            outcomes: dict[str, str] = {}
+            problems: list[dict[str, str]] = []
             for case in suite.iter("testcase"):
                 # A parameterized case is named "<function>:<parameters>".
                 name = re.split(r"[:\s(]", case.get("name", ""), maxsplit=1)[0]
                 cases[name] = cases.get(name, 0.0) + float(case.get("time", "0"))
-                for problem in [*case.iter("failure"), *case.iter("error")]:
-                    failed.append(failure_line(path, case.get("name", name), problem))
+                outcome = suite_inventory.PASSED
+                if case.find("skipped") is not None:
+                    outcome = suite_inventory.SKIPPED
+                for kind in (suite_inventory.FAILED, suite_inventory.ERROR):
+                    # gdUnit4 writes a failed assertion as <failure>, anything else that
+                    # ended the case (a script error, a timeout, an orphan) as <error>.
+                    for problem in case.iter("failure" if kind == suite_inventory.FAILED else kind):
+                        line = failure_line(path, case.get("name", name), problem)
+                        failed.append(line)
+                        problems.append({"case": name, "kind": kind, "detail": line})
+                        outcome = suite_inventory.worst(outcome, kind)
+                outcomes[name] = suite_inventory.worst(outcomes.get(name, outcome), outcome)
             results.append(
                 SuiteResult(
                     path=path,
@@ -481,9 +518,102 @@ def parse_results(report_dir: Path) -> list[SuiteResult]:
                     seconds=float(suite.get("time", "0")),
                     cases=cases,
                     failed=failed,
+                    outcomes=outcomes,
+                    problems=problems,
                 )
             )
     return results
+
+
+@dataclass
+class Evidence:
+    """What a run found, chose and ran, kept for --inventory whichever way the run ends."""
+
+    base: str = ""
+    # Every suite under the paths asked for; None until the search has run.
+    discovered: list[str] | None = None
+    # Suite -> why the run chose it.
+    selected: dict[str, str] = field(default_factory=dict)
+    changed: list[str] = field(default_factory=list)
+    ignored: list[str] = field(default_factory=list)
+    widened_by: str = ""
+    results: list[SuiteResult] = field(default_factory=list)
+    never_reported: list[str] = field(default_factory=list)
+    broken_shards: list[str] = field(default_factory=list)
+    shards: int = 0
+    slots: int = 0
+    godot: str = ""
+    seconds: float = 0.0
+
+
+def evidence_of(args: argparse.Namespace) -> Evidence:
+    """The run's Evidence, made on first use: the arguments a caller built itself need
+    not carry one."""
+    if not hasattr(args, "evidence"):
+        args.evidence = Evidence()
+    return args.evidence
+
+
+def outcomes_of(results: list[SuiteResult]) -> dict[str, dict[str, str]]:
+    """Suite -> test function -> outcome, the worst where a function has several results:
+    the parts of a split suite each report the cases they ran."""
+    outcomes: dict[str, dict[str, str]] = {}
+    for result in results:
+        held = outcomes.setdefault(result.path, {})
+        for name, outcome in result.outcomes.items():
+            held[name] = suite_inventory.worst(held.get(name, outcome), outcome)
+    return outcomes
+
+
+def report_document(args: argparse.Namespace, evidence: Evidence, code: int) -> dict:
+    """The --inventory file: the run's settings, its inventory (tools/ci/suite_inventory.py)
+    and every failed case. `code` is the exit code the run ends with."""
+    only = dict.fromkeys(evidence.selected, args.case) if args.case else None
+    inventory = suite_inventory.build(
+        CONFIG, evidence.discovered or [], evidence.selected, outcomes_of(evidence.results), only
+    )
+    return {
+        "schema_version": suite_inventory.SCHEMA_VERSION,
+        "tool": REPORT_TOOL,
+        "exit_code": code,
+        "mode": run_mode(args),
+        "selection": {
+            "base": evidence.base,
+            "changed": evidence.changed,
+            "ignored": evidence.ignored,
+            "widened_by": evidence.widened_by,
+        },
+        "config": {
+            "godot": evidence.godot,
+            "shards": evidence.shards,
+            "slots": evidence.slots,
+            "timeout": args.timeout,
+            "heavy_seconds": args.heavy_seconds,
+            "skip_slow": bool(args.skip_slow),
+            "cases": list(args.case or []),
+            "paths": list(args.paths),
+        },
+        "seconds": round(evidence.seconds, 1),
+        "counts": inventory["counts"],
+        "suites": inventory["suites"],
+        "failures": [
+            {"suite": result.path, **problem}
+            for result in evidence.results
+            for problem in result.problems
+        ],
+        "never_reported": evidence.never_reported,
+        "broken_shards": evidence.broken_shards,
+    }
+
+
+def write_report(path: Path, document: dict) -> None:
+    gate_support.write_json(path, document)
+
+
+def user_data_variable(platform: str | None = None) -> str:
+    """The environment variable that moves the folder Godot keeps user:// under, on
+    `platform` (default: this one)."""
+    return USER_DATA_VARIABLE.get(platform or kit_config.host_platform(), "XDG_DATA_HOME")
 
 
 def shard_env(
@@ -500,8 +630,7 @@ def shard_env(
     if not Path(user_dir).is_absolute():
         raise ValueError(f"shard_env: user_dir must be an absolute path; it is '{user_dir}'.")
     shard = dict(os.environ if env is None else env)
-    variable = USER_DATA_VARIABLE.get(platform or kit_config.host_platform(), "XDG_DATA_HOME")
-    shard[variable] = str(user_dir)
+    shard[user_data_variable(platform)] = str(user_dir)
     return shard
 
 
@@ -579,6 +708,7 @@ def select_changed(
     """The suites the working tree's changes select, or None after switching the run
     to "every suite" because git cannot say what changed."""
     changes = select_suites.working_tree_changes(CONFIG.root, args.changed or None)
+    evidence_of(args).base = changes.base
     if changes.files is None:
         run_everything(args, changes.why)
         return None
@@ -607,10 +737,16 @@ def choose_suites(args: argparse.Namespace, suites: list[str]) -> list[str] | No
     heavy = {suite for suite in suites if timings.get(suite, 0.0) >= args.heavy_seconds}
     heavy.update(slow)
     selection = select_changed(args, heavy, always) if args.changed is not None else None
+    evidence: Evidence = evidence_of(args)
+    distances: dict[str, int] = {}
+    if selection is not None:
+        evidence.changed, evidence.ignored = selection.changed, selection.ignored
+        evidence.widened_by = selection.widened_by
     if selection is not None and selection.widened_by:
         print(f"{selection.widened_by} changed: running every suite that is not heavy")
         args.dev = True
     elif selection is not None:
+        distances = selection.suites
         # A slow suite runs here only when its own file changed (distance 0) or it is
         # on the always-run list; name it by path to run it otherwise.
         suites = [
@@ -635,7 +771,56 @@ def choose_suites(args: argparse.Namespace, suites: list[str]) -> list[str] | No
             f"slow list; {sum(timings.get(suite, 0.0) for suite in skipped):.0f}s serial). "
             "--all runs them."
         )
+    evidence.selected = {suite: selection_reason(args, distances.get(suite)) for suite in suites}
     return suites
+
+
+SELECTION_DISTANCES = (
+    "it changed, or it is on the always-run list",
+    "it names a changed file",
+    "it is one step from a changed file",
+)
+
+
+def selection_reason(args: argparse.Namespace, distance: int | None) -> str:
+    """Why a run chose a suite, for --inventory. `distance` is how far a change is from it
+    (tools/ci/select_suites.py); None when no change selected it."""
+    if distance is not None:
+        return SELECTION_DISTANCES[min(distance, len(SELECTION_DISTANCES) - 1)]
+    if args.dev:
+        return "every suite that is not heavy"
+    if args.all:
+        return "every suite"
+    return "named on the command line"
+
+
+def run_mode(args: argparse.Namespace) -> str:
+    """The mode a run ended up in: "changed", "dev", "all" or "paths"."""
+    if args.dev:
+        return "dev"
+    if args.changed is not None:
+        return "changed"
+    return "all" if args.all else "paths"
+
+
+def only_cases(
+    args: argparse.Namespace, suites: list[str], timings: dict[str, float]
+) -> list[Shard]:
+    """One shard that runs nothing but the --case functions of the one suite asked for.
+    Raises ValueError when --case cannot be met: no suite left to run or more than one, a
+    suite that also runs inherited tests (gdUnit4 cannot leave those out by name), or a
+    name the suite does not have."""
+    if len(suites) != 1:
+        raise ValueError(f"--case needs exactly one suite to pick from, got {len(suites)}")
+    own = case_names(suites[0])
+    if not own:
+        raise ValueError(f"--case cannot pick from {suites[0]}: it runs inherited tests")
+    unknown = [name for name in args.case if name not in own]
+    if unknown:
+        raise ValueError(f"--case: {suites[0]} has no test function {', '.join(unknown)}")
+    skipped = [name for name in own if name not in args.case]
+    estimate = timings.get(suites[0], default_seconds(timings))
+    return [Shard(0, [Item(suites[0], estimate, skipped)], estimate)]
 
 
 def resolve_mode(args: argparse.Namespace) -> None:
@@ -675,6 +860,13 @@ def prepare(args: argparse.Namespace) -> Job | int:
     """Decide what runs and make the project ready for it. An int is the exit code of a
     run that is already over (nothing to run, or a finding that fails it). Raises
     FileNotFoundError, ValueError or RuntimeError for a usage or setup error."""
+    cases = getattr(args, "case", None)
+    if cases and len(args.paths) != 1:
+        # Before a mode is chosen: with no path the run would be --changed, and a change
+        # that selects no suite would end it with 0 and the function never looked for.
+        raise ValueError(
+            f"--case needs exactly one suite path to pick from, got {len(args.paths)} path(s)"
+        )
     resolve_mode(args)
     root = CONFIG.root
     args.timings = args.timings or str(root / TIMINGS)
@@ -693,6 +885,7 @@ def prepare(args: argparse.Namespace) -> Job | int:
             print(f"  {line}", file=sys.stderr)
         return 1
     suites = found.suites
+    evidence_of(args).discovered = list(suites)
     if not suites:
         print(f"No gdUnit4 suites found under {', '.join(roots)}", file=sys.stderr)
         return 1
@@ -701,16 +894,19 @@ def prepare(args: argparse.Namespace) -> Job | int:
     if chosen is None:
         return args.exit
     suites = chosen
+    timings = load_timings(Path(args.timings))
+    # Before "nothing to run" can end the run with 0: a mode that left the one suite out
+    # (--dev and a heavy suite, --changed and no change) ran nothing that was asked for.
+    picked = only_cases(args, suites, timings) if cases else None
     if not suites:
         print("No suites to run.")
         return 0
     slot_count = slot_pool.default_slot_count() if args.slots is None else args.slots
     shard_count = args.shards or slot_count or os.cpu_count() or 4
-    timings = load_timings(Path(args.timings))
     if not args.shards:
         # Every Godot process costs seconds to start: a small run needs few.
         shard_count = auto_shard_count(suites, timings, shard_count)
-    shards = plan(suites, timings, shard_count, load_case_timings(Path(args.timings)))
+    shards = picked or plan(suites, timings, shard_count, load_case_timings(Path(args.timings)))
     if not local_path(GDUNIT_TOOL).is_file():
         raise FileNotFoundError(
             f"gdUnit4 is not installed ({GDUNIT_TOOL.removeprefix('res://')} is missing). "
@@ -722,6 +918,8 @@ def prepare(args: argparse.Namespace) -> Job | int:
         class_cache.ensure(godot, CONFIG)
     # A slot folder that cannot be used is a setup error too (slot_pool.SlotError).
     pool = slot_pool.SlotPool(slot_count, slot_pool.slot_directory())
+    evidence_of(args).godot, evidence_of(args).slots = godot, slot_count
+    evidence_of(args).shards = len(shards)
     return Job(suites, shards, godot, slot_count, found.reports, pool)
 
 
@@ -740,6 +938,69 @@ def claim_reports(shard: Shard, results: list[SuiteResult], reports: dict[str, s
         if owner is not None:
             waiting.remove(owner)
             result.path = owner
+
+
+def inventory_of_reports(config: kit_config.KitConfig, reports: Path) -> dict:
+    """The inventory (tools/ci/suite_inventory.py) of a run of every suite of the project
+    `config`, from the gdUnit4 results.xml files under `reports`: what tools/test.ps1
+    -ReportDirectory leaves, where one process ran them all. Each result goes to one suite
+    (`claim_reports`): two suites that only inherit their tests report under one name, and
+    each of them ran. Raises ValueError as `find_suites` and `default_roots` do."""
+    global CONFIG
+    # The functions here read the project from CONFIG, which main() sets for a run.
+    before, CONFIG = CONFIG, config
+    try:
+        found = find_suites(default_roots())
+        results = parse_results(reports)
+        every = Shard(0, [Item(suite, 0.0) for suite in found.suites])
+        claim_reports(every, results, found.reports)
+        selected = dict.fromkeys(found.suites, "every suite")
+        return suite_inventory.build(config, found.suites, selected, outcomes_of(results))
+    finally:
+        CONFIG = before
+
+
+def shard_outcome(
+    shard: Shard, code: int, work: Path, reports: dict[str, str]
+) -> tuple[list[SuiteResult], str | None, str]:
+    """What a shard that ended with `code` reported, why it failed (None: it passed), and
+    its log from `work`."""
+    log_path = work / f"shard_{shard.index}.log"
+    # A shard that never got a slot has no log.
+    output = log_path.read_text(encoding="utf-8", errors="replace") if log_path.is_file() else ""
+    results = parse_results(report_dir(shard.index))
+    claim_reports(shard, results, reports)
+    return results, shard_failure(code, output), output
+
+
+def never_reported(shards: list[Shard], results: list[SuiteResult]) -> list[str]:
+    """Every part of every suite must report, or a suite silently failed to load: the
+    suites of `shards` that have fewer results than parts, once per part without one."""
+    expected = Counter(item.suite for shard in shards for item in shard.items)
+    reported = Counter(result.path for result in results)
+    return sorted((expected - reported).elements())
+
+
+def keep_finished(
+    args: argparse.Namespace, job: Job, work: Path, codes: dict[int, int], seconds: float
+) -> None:
+    """For --inventory, when a run is stopped (Ctrl+C, a signal, an error) before its last
+    shard ended: what the shards in `codes`, the ones that ended, reported. The reports are
+    deleted on the way out, and without this the file would say that no test function ran.
+    A shard that had not ended is a broken shard of its own kind, and its suites have no
+    result: half a report is not read."""
+    evidence = evidence_of(args)
+    results: list[SuiteResult] = []
+    for shard in job.shards:
+        if shard.index not in codes:
+            evidence.broken_shards.append(f"shard {shard.index}: {SHARD_STOPPED}")
+            continue
+        shard_results, reason, _ = shard_outcome(shard, codes[shard.index], work, job.reports)
+        results += shard_results
+        if reason:
+            evidence.broken_shards.append(f"shard {shard.index}: {reason}")
+    evidence.results, evidence.never_reported = results, never_reported(job.shards, results)
+    evidence.seconds = seconds
 
 
 def execute(args: argparse.Namespace, job: Job, work: Path) -> int:
@@ -764,6 +1025,7 @@ def execute(args: argparse.Namespace, job: Job, work: Path) -> int:
     children_before = slot_pool.children_cpu_seconds()
     timed_out = False
     next_notice = started + 30.0
+    stopped = True
     try:
         while pending or running:
             # Start shards while slots are free; a shard holds no slot while it waits.
@@ -823,12 +1085,17 @@ def execute(args: argparse.Namespace, job: Job, work: Path) -> int:
                     )
                 pending.clear()
             time.sleep(0.2)
+        stopped = False
     finally:
         # Interrupted (Ctrl+C, an error): leave no Godot process and no slot behind.
         for group, slot, _ in running.values():
             group.kill()
             group.close()
             slot.release()
+        if stopped:
+            # On the way out, and never in the way of what stopped the run.
+            with contextlib.suppress(Exception):
+                keep_finished(args, job, work, codes, time.monotonic() - started)
     wall = time.monotonic() - started
     if children_before is not None:
         cpu_seconds = (slot_pool.children_cpu_seconds() or 0.0) - children_before
@@ -836,18 +1103,12 @@ def execute(args: argparse.Namespace, job: Job, work: Path) -> int:
     failed = False
     results: list[SuiteResult] = []
     for shard in shards:
-        log_path = work / f"shard_{shard.index}.log"
-        # A shard that never got a slot has no log.
-        output = (
-            log_path.read_text(encoding="utf-8", errors="replace") if log_path.is_file() else ""
-        )
-        shard_results = parse_results(report_dir(shard.index))
-        claim_reports(shard, shard_results, job.reports)
+        shard_results, reason, output = shard_outcome(shard, codes[shard.index], work, job.reports)
         results += shard_results
-        reason = shard_failure(codes[shard.index], output)
         if not reason:
             continue
         failed = True
+        evidence_of(args).broken_shards.append(f"shard {shard.index}: {reason}")
         # Ordinary test failures are listed one by one below: the log would add only bulk.
         # That holds only when every failure gdUnit4 counted is in that list.
         counted = sum(result.failures + result.errors for result in shard_results)
@@ -865,10 +1126,10 @@ def execute(args: argparse.Namespace, job: Job, work: Path) -> int:
             )
             print(without_repeats(ANSI.sub("", output)))
 
-    # Every part of every suite must report, or a suite silently failed to load.
-    expected = Counter(item.suite for shard in shards for item in shard.items)
     reported = Counter(result.path for result in results)
-    missing = sorted((expected - reported).elements())
+    missing = never_reported(shards, results)
+    evidence_of(args).results, evidence_of(args).never_reported = results, missing
+    evidence_of(args).seconds = wall
     if missing:
         failed = True
         print(
@@ -966,8 +1227,8 @@ def project_files(args: argparse.Namespace) -> None:
     path, whatever the working folder. Raises ValueError for a path outside the project,
     for a folder, and for a file --write-timings cannot merge into or that is not a
     timings file (found now, not after the run)."""
-    for flag in ("timings", "slow_list", "always_list", "write_timings"):
-        value = getattr(args, flag)
+    for flag in ("timings", "slow_list", "always_list", "write_timings", "inventory"):
+        value = getattr(args, flag, None)
         if not value:
             continue
         name = flag.replace("_", "-")
@@ -979,6 +1240,18 @@ def project_files(args: argparse.Namespace) -> None:
             hint = " (put test paths first)" if flag == "write_timings" else ""
             raise ValueError(f"--{name} must name a file, not a folder: {value}{hint}")
         setattr(args, flag, str(full))
+    if getattr(args, "inventory", None):
+        # Before anything is written or deleted: the inventory would replace what the run
+        # wrote there, or be read as timings or as a list of suites by the next run.
+        others = {
+            "--timings": args.timings or CONFIG.root / TIMINGS,
+            "--slow-list": args.slow_list or CONFIG.root / SLOW_SUITES,
+            "--always-list": args.always_list or CONFIG.root / ALWAYS_RUN_SUITES,
+            "--write-timings": args.write_timings,
+        }
+        for name, other in others.items():
+            if other and Path(other).resolve() == Path(args.inventory):
+                raise ValueError(f"--inventory and {name} name the same file: {args.inventory}")
     if args.write_timings:
         held = _timings_file(Path(args.write_timings))
         if held and "suites" not in held:
@@ -987,17 +1260,31 @@ def project_files(args: argparse.Namespace) -> None:
                 "--write-timings would replace a file that holds no suite timings: "
                 f"{args.write_timings}"
             )
+    if getattr(args, "inventory", None) and Path(args.inventory).is_file():
+        try:
+            held = json.loads(Path(args.inventory).read_text(encoding="utf-8"))
+        except ValueError:
+            held = None
+        if not isinstance(held, dict) or held.get("tool") != REPORT_TOOL:
+            raise ValueError(
+                f"--inventory would replace a file that is no test inventory: {args.inventory}"
+            )
+        # Gone before the run: a run that dies must not leave the last run's verdict.
+        Path(args.inventory).unlink()
 
 
 def _at_least(kind: type[int] | type[float], least: float) -> Callable[[str], float]:
-    """An argparse type: a number of `kind` that is `least` or more. A bad value is a
-    usage error at once: a slot count below 0 can never be met."""
+    """An argparse type: a finite number of `kind` that is `least` or more. A bad value
+    is a usage error at once: a slot count below 0 can never be met, and "inf" seconds is
+    no limit at all and no JSON (--inventory would write `Infinity`)."""
 
     def parse(text: str) -> float:
         try:
             value = kind(text)
         except ValueError:
             raise argparse.ArgumentTypeError(f"'{text}' is not a number") from None
+        if not math.isfinite(value):
+            raise argparse.ArgumentTypeError(f"must be a finite number, got {text}")
         if not value >= least:
             raise argparse.ArgumentTypeError(f"must be {least:g} or more, got {text}")
         return value
@@ -1086,6 +1373,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--verbose", action="store_true", help="print the whole log of every failed shard"
     )
+    parser.add_argument(
+        "--inventory",
+        metavar="FILE",
+        help="also write what was found, chosen and run as JSON, to a file inside the project",
+    )
+    parser.add_argument(
+        "--case",
+        action="append",
+        metavar="NAME",
+        help="with exactly one suite path: run only this test function (may be repeated)",
+    )
     args = parser.parse_args(argv)
     # Both flags take an optional value, so a test path right after one is read as it.
     for flag, value in (("--write-timings", args.write_timings), ("--changed", args.changed)):
@@ -1101,15 +1399,23 @@ def main(argv: list[str] | None = None) -> int:
     except (FileNotFoundError, ValueError, RuntimeError) as error:
         print(error, file=sys.stderr)
         return 2
-    if isinstance(job, int):
-        return job
+    code = job if isinstance(job, int) else 2
     try:
-        return run(args, job)
+        if not isinstance(job, int):
+            code = run(args, job)
     except slot_pool.SlotError as error:
         # The slot folder stopped working under the run (removed, its disk gone): the
         # shards were killed on the way here, and the machine needs fixing, not a test.
         print(error, file=sys.stderr)
-        return 2
+    except SystemExit as stopped:
+        code = stopped.code if isinstance(stopped.code, int) else 1
+        raise
+    finally:
+        # Whichever way the run ended, a failure and a stop by signal included: a
+        # program that asked for the report reads what ran, never an older file.
+        if args.inventory:
+            write_report(Path(args.inventory), report_document(args, evidence_of(args), code))
+    return code
 
 
 def stop_on_signals() -> None:

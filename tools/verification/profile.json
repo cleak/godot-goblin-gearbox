@@ -1,0 +1,118 @@
+{
+  "schema_version": 1,
+  "profile": "B1",
+  "title": "Verification pilot",
+  "paths": {
+    "requirements": "spec/requirements.json",
+    "mutations": "<tests>/mutations",
+    "runs": "artifacts/verify"
+  },
+  "requirement_id": "^P[0-9]{2}-R[0-9]{2}$",
+  "required_tools": [
+    "tools/check.ps1",
+    "tools/test.ps1",
+    "tools/test_shards.py",
+    "tools/devtools.py",
+    "tools/godot.ps1",
+    "tools/ci/select_suites.py",
+    "tools/ci/suite_inventory.py",
+    "tools/verification/property_check.gd",
+    "addons/gdUnit4/bin/GdUnitCmdTool.gd",
+    "addons/agent_devtools/dev_tools.gd"
+  ],
+  "gates": [
+    {"name": "tools", "required": true},
+    {"name": "profile", "required": true},
+    {"name": "check", "required": true},
+    {"name": "tests", "required": true},
+    {"name": "requirements", "required": true},
+    {"name": "protected", "required": false},
+    {"name": "red-green", "required": true},
+    {"name": "properties", "required": true},
+    {"name": "mutation", "required": true},
+    {"name": "runtime", "required": true},
+    {"name": "complexity", "required": false},
+    {"name": "coverage", "required": false},
+    {"name": "crap", "required": false},
+    {"name": "identity", "required": true}
+  ],
+  "changed_leaves_out": ["mutation", "runtime", "complexity", "coverage", "crap"],
+  "check": {
+    "gates": [
+      "ascii",
+      "gdlint",
+      "typecheck",
+      "project-lint",
+      "shader-lint",
+      "validate-all",
+      "scenes",
+      "test-lint",
+      "ruff",
+      "pytest",
+      "architecture",
+      "typed-ternary",
+      "wall-clock",
+      "slop",
+      "agents-md",
+      "tests"
+    ],
+    "not_applicable": {
+      "shader-lint": "^no \\.gdshader files$",
+      "ruff": "^(no Python files under tools/|tools/ holds only the kit's Python files)",
+      "pytest": "^tools/tests not present$"
+    }
+  },
+  "protected": {
+    "paths": [
+      "AGENTS.md",
+      "CLAUDE.md",
+      ".claude/settings.json",
+      ".github/**",
+      ".gdlintrc",
+      ".pre-commit-config.yaml",
+      "kit.json",
+      "pyproject.toml",
+      "uv.lock",
+      "tools/**",
+      "addons/gdUnit4/**",
+      "addons/agent_devtools/**",
+      "<tests>/baselines/**"
+    ],
+    "sections": {"project.godot": ["debug", "devtools"]},
+    "append_only": ["<tests>/mutations/**"]
+  },
+  "red_green": {
+    "kit_paths": ["tools/**", "addons/gdUnit4/**", "addons/agent_devtools/**"],
+    "test_timeout_seconds": 300
+  },
+  "properties": {
+    "rules_scope": ["scripts/core/**"],
+    "min_cases": 50,
+    "max_cases": 2000,
+    "max_actions": 200
+  },
+  "mutation": {
+    "backend": "controlled-patches",
+    "eligible": ["scripts/**/*.gd"],
+    "max_mutants": 40,
+    "mutant_timeout_seconds": 300
+  },
+  "runtime": {
+    "scenarios_required": 1,
+    "screenshots_required": 1,
+    "start_seconds": 90,
+    "scenario_seconds": 120,
+    "launch_arguments": ["--audio-driver", "Dummy"]
+  },
+  "complexity": {
+    "scope": ["scripts/**/*.gd"],
+    "max": 12
+  },
+  "coverage": {
+    "status": "unsupported",
+    "reason": "no line or branch coverage route is qualified for the pinned Godot and gdUnit4"
+  },
+  "budgets": {
+    "check_seconds": 5400
+  }
+}

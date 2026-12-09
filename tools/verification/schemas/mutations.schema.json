@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Controlled mutants: one explicit patch to one production script each",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "mutants"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "description": {"type": "string"},
+    "mutants": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "file", "find", "replace", "fault", "critical"],
+        "properties": {
+          "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$"},
+          "file": {"type": "string", "pattern": "\\.gd$"},
+          "find": {"type": "string", "minLength": 1},
+          "replace": {"type": "string"},
+          "occurrence": {"type": "integer", "minimum": 1},
+          "fault": {"type": "string", "minLength": 1},
+          "critical": {"type": "boolean"},
+          "requirements": {"type": "array", "items": {"type": "string", "minLength": 1}},
+          "tests": {"type": "array", "items": {"type": "string", "pattern": "\\.gd(::test_[A-Za-z0-9_]+)?$"}}
+        }
+      }
+    }
+  }
+}

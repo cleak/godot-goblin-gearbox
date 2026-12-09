@@ -19,6 +19,19 @@ typed the same in pwsh and in bash, on Windows and on Linux. What differs betwee
   Windows and is `path does not exist` on Linux.
 - `<tests>` on this page is `tests.root` in `kit.json`: `test` unless you changed it.
 
+## verify.py: is it done
+
+`tools/check.ps1` says the gates passed. `tools/verify.py` asks what stands behind them:
+which released rule each test checks, whether the test can fail, whether every test ran, what
+the game looked like played. The workflow: [verification.md](verification.md). Commands,
+fields and what is measured: [verification-tools.md](verification-tools.md).
+
+```sh
+uv run python tools/verify.py doctor
+uv run python tools/verify.py run --changed
+uv run python tools/verify.py run --full
+```
+
 ## check.ps1: every gate
 
 ```sh
@@ -58,6 +71,7 @@ failure never stops the run.
 | `-Path <p>` | Narrows `gdlint` and `typecheck` to a file or folder. Nothing else |
 | `-GateTimeoutSeconds <n>` | Longest one gate may run (900; the CI workflow passes 1800; 0 is no limit). A gate over it is killed with everything it started, listed as `FAIL  timed out after <n> s`, and the check goes on. Two gates report a timeout of their own, as `FAIL  exit <code>: ...`: `typecheck` gets this limit for each Godot it starts (its log says `did not finish in <n> s` or `exit 124`), and `tests` has `-TestTimeoutSeconds` |
 | `-TestTimeoutSeconds <n>` | Passed to `tools/test.ps1` |
+| `-Report <file>` | Also writes the run as one JSON object: the switches, the Godot used, and per gate its command, exit code, result, seconds, detail and log. What is printed and the exit code stay as they are, unless the report cannot be written once the gates have run (a full disk): then one more line says so and the exit code is 2, whatever the gates said. The file lies inside the project, replaces only a file an earlier `-Report` wrote and is none of the files the run writes itself under `artifacts/check/`; anything else is exit 2 before a gate runs. With it the tests leave what ran there: gdUnit4's results in a folder of their own, or one inventory file with `-Changed` (`docs/verification-tools.md` names both). A `-Report` run first deletes what the last one left there, so two `-Report` runs in one checkout must not overlap: one would delete the other's test results, or read them as its own. A run without `-Report` leaves those files alone. Fields: [verification-tools.md](verification-tools.md#runner-reports) |
 
 Output: one line per gate as it finishes, the output of failing gates only (cut at 200 lines;
 each Godot error once, without its GDScript backtrace), then a table: `Gate`, `Result` (`pass`,
@@ -96,8 +110,9 @@ of these with it: read the `typecheck` block first, it names file and line once.
 the base branch itself, with no remote copy, a commit is not a change: the run ends with
 `-Changed: on 'main', the base branch itself: ...`, and a full `check.ps1` covers the rest.
 
-Exit codes: 0 no gate failed, 1 a gate failed, 2 it could not run as asked (a bad `-Path`, an
-unreadable `kit.json`). Started with a PowerShell older than 7 it says so in one line and
+Exit codes: 0 no gate failed, 1 a gate failed, 2 it could not run as asked (a bad `-Path` or
+`-Report`, an unreadable `kit.json`) or, after the gates, could not write the `-Report` file:
+`check: -Report could not be written: ...` is then the last line, with no verdict. Started with a PowerShell older than 7 it says so in one line and
 exits 2 from `powershell -File`, 1 from `powershell ./tools/check.ps1`. The last line is
 the verdict:
 `check: PASSED: ...` or `check: FAILED (<gates>): ...`. Exit 0 without it is not a pass: a
@@ -439,6 +454,18 @@ pwsh ./tools/test.ps1 <tests>/unit/test_<name>.gd
 
 In that order: the suites the diff can affect; exactly the ones named (a file or a folder);
 every suite; one process, with gdUnit4's own log.
+
+`test_shards.py <suite> --case <function>` runs only that test function of one suite (not of
+a suite that also runs inherited tests). Without that one suite path, or with a mode that
+leaves the suite out, it is exit 2: never a run of nothing. `--inventory <file>` also writes
+what the run found, chose and ran as JSON: every suite and test function with its outcome,
+the reason each suite was chosen, every failed case. A run that is stopped writes what its
+finished shards reported; a usage or setup error (exit 2) writes no file. The file is none of
+the runner's other files (`--timings`, `--slow-list`, `--always-list`, `--write-timings`).
+`test.ps1 -ReportDirectory <folder under artifacts/>` puts gdUnit4's reports in a folder it
+empties first; a file, or a path that leaves `artifacts/` through a link, is refused.
+`tools/verify.py` reads both: a passing count says nothing about a test that never ran.
+[verification-tools.md](verification-tools.md#runner-reports)
 
 A path is `res://`, project-relative, or absolute inside the project. Outside it:
 `path is outside the project: <path>`, exit 2 (`test.ps1`: `-Test '<path>' is not a path

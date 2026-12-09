@@ -22,6 +22,12 @@ then talk to it:
     uv run python tools/devtools.py validate-all
     uv run python tools/devtools.py validate-all --strict # warnings fail too
     uv run python tools/devtools.py call board            # a command the game registered
+    uv run python tools/devtools.py capabilities          # what this game and build support
+    uv run python tools/devtools.py snapshot --read .:lit_count   # clocks, state, digest
+    uv run python tools/devtools.py events --after 12     # the game's events after a cursor
+    uv run python tools/devtools.py input schedule test/sequences/lamp.schedule.json
+    uv run python tools/devtools.py trace-start --fixture reset --every 30
+    uv run python tools/devtools.py trace-stop            # saves artifacts/traces/<name>.json
     uv run python tools/devtools.py logs --tail 20
     uv run python tools/devtools.py input clear            # always, before you leave
     uv run python tools/devtools.py quit
@@ -64,6 +70,7 @@ Results go to stdout, diagnostics to stderr.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -97,6 +104,9 @@ WAIT_ATTEMPT_SECONDS = 2.0
 SEQUENCE_POLL_INTERVAL_SECONDS = 0.1
 SEQUENCE_STATUS_RUNNING = "running"
 SEQUENCE_TERMINAL_STATUSES = frozenset({"passed", "failed", "timed_out"})
+SCHEDULE_TERMINAL_STATUSES = frozenset({"passed", "failed", "blocked", "timed_out", "cancelled"})
+# Below artifacts/: where `trace-stop` saves a recording unless --output says otherwise.
+TRACE_FOLDER = "traces"
 
 _active_session = os.environ.get(SESSION_ENV, "")
 
@@ -111,6 +121,15 @@ class NoResponseError(TimeoutError):
 
 class NoMailboxError(NoResponseError):
     """No game has made the session's mailbox, so there is nobody to ask (exit 3)."""
+
+
+def use_session(name: str) -> str:
+    """Make `name` the session every later command of this process goes to, unless the
+    call names one itself. Returns the session it replaces, for a caller that puts it back."""
+    global _active_session
+    before = _active_session
+    _active_session = name
+    return before
 
 
 def sanitize_session_name(raw_session: str) -> str:
@@ -873,56 +892,83 @@ def cmd_input_list(args: argparse.Namespace, project_path: Path) -> int:
     return finish(result, args, show)
 
 
+def read_json_object(path: Path, what: str) -> dict:
+    """A JSON file that holds one object. Raises UsageError when it does not."""
+    try:
+        held = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as error:
+        raise UsageError(f"cannot read {what} file: {error}") from error
+    except json.JSONDecodeError as error:
+        raise UsageError(f"{what} file is not valid JSON: {error}") from error
+    if not isinstance(held, dict):
+        raise UsageError(f"the {what} root must be a JSON object")
+    return held
+
+
 def load_sequence(path: Path) -> dict:
     """A sequence file: {"description"?, "steps": [...]}."""
-    try:
-        sequence = json.loads(path.read_text(encoding="utf-8"))
-    except OSError as error:
-        raise UsageError(f"cannot read sequence file: {error}") from error
-    except json.JSONDecodeError as error:
-        raise UsageError(f"sequence file is not valid JSON: {error}") from error
-    if not isinstance(sequence, dict):
-        raise UsageError("the sequence root must be a JSON object")
+    sequence = read_json_object(path, "sequence")
     steps = sequence.get("steps")
     if not isinstance(steps, list) or not steps:
         raise UsageError("the sequence needs a non-empty 'steps' array")
     return sequence
 
 
-def wait_for_sequence_result(project_path: Path, sequence_id: str, timeout: float) -> dict:
-    """Poll a started sequence until the game reports how it ended."""
+def _wait_for_result(
+    what: str,
+    started_id: str,
+    timeout: float,
+    terminal: frozenset[str],
+    ask: Callable[[float], dict],
+) -> dict:
+    """Poll a started sequence or schedule (`what`) until the game reports that it ended,
+    with one of the `terminal` statuses. `ask(seconds)` sends its status command: each
+    caller names its own, so every command this client sends stands in it as a literal
+    (tools/tests/test_devtools_commands.py reads them)."""
     deadline = time.monotonic() + timeout
     while True:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise NoResponseError(f"sequence {sequence_id} did not finish within {timeout:g}s")
-        result = send_command(
-            project_path,
-            "input_sequence_status",
-            {"sequence_id": sequence_id},
-            timeout=max(0.1, min(5.0, remaining)),
-        )
+            raise NoResponseError(f"{what} {started_id} did not finish within {timeout:g}s")
+        result = ask(max(0.1, min(5.0, remaining)))
         data = result.get("data")
-        if not isinstance(data, dict) or data.get("sequence_id") != sequence_id:
-            raise RuntimeError(f"invalid status reply for sequence {sequence_id}")
+        if not isinstance(data, dict) or data.get(f"{what}_id") != started_id:
+            raise RuntimeError(f"invalid status reply for {what} {started_id}")
         status = data.get("status")
-        if status in SEQUENCE_TERMINAL_STATUSES:
+        if status in terminal:
             return result
         if status != SEQUENCE_STATUS_RUNNING:
-            raise RuntimeError(f"unknown status for sequence {sequence_id}: {status!r}")
+            raise RuntimeError(f"unknown status for {what} {started_id}: {status!r}")
         time.sleep(SEQUENCE_POLL_INTERVAL_SECONDS)
+
+
+def _cleanup_after_failure(
+    project_path: Path, action: str, could_not: str, args: dict | None = None
+) -> None:
+    """Send the command that releases what a failed run held; never hides the failure."""
+    try:
+        result = send_command(project_path, action, args, timeout=5.0)
+    except Exception as error:  # cleanup must not replace the real failure
+        print(f"Warning: could not {could_not}: {error}", file=sys.stderr)
+        return
+    if not result.get("success", False):
+        message = result.get("message", "unknown error")
+        print(f"Warning: could not {could_not}: {message}", file=sys.stderr)
+
+
+def wait_for_sequence_result(project_path: Path, sequence_id: str, timeout: float) -> dict:
+    """Poll a started sequence until the game reports how it ended."""
+
+    def ask(seconds: float) -> dict:
+        asked = {"sequence_id": sequence_id}
+        return send_command(project_path, "input_sequence_status", asked, timeout=seconds)
+
+    return _wait_for_result("sequence", sequence_id, timeout, SEQUENCE_TERMINAL_STATUSES, ask)
 
 
 def clear_inputs_after_sequence_failure(project_path: Path) -> None:
     """Release held inputs after a failed sequence; never hides the failure itself."""
-    try:
-        result = send_command(project_path, "input_clear", timeout=5.0)
-    except Exception as error:  # cleanup must not replace the real failure
-        print(f"Warning: could not clear simulated inputs: {error}", file=sys.stderr)
-        return
-    if not result.get("success", False):
-        message = result.get("message", "unknown error")
-        print(f"Warning: could not clear simulated inputs: {message}", file=sys.stderr)
+    _cleanup_after_failure(project_path, "input_clear", "clear simulated inputs")
 
 
 def sequence_screenshots(outcome: dict, written: bool = True) -> list[str]:
@@ -961,8 +1007,15 @@ def cmd_input_sequence(args: argparse.Namespace, project_path: Path) -> int:
         sequence_id = data.get("sequence_id") if isinstance(data, dict) else None
         if not isinstance(sequence_id, str) or not sequence_id:
             raise RuntimeError("the game returned no sequence id")
-        # The game enforces `timeout`; the margin covers its screenshots and this polling.
-        result = wait_for_sequence_result(project_path, sequence_id, timeout=args.timeout + 15.0)
+        try:
+            # The game enforces `timeout`; the margin covers its screenshots and this polling.
+            result = wait_for_sequence_result(
+                project_path, sequence_id, timeout=args.timeout + 15.0
+            )
+        except UsageError:
+            # The mailbox took no status command, and the sequence goes on in the game.
+            clear_inputs_after_sequence_failure(project_path)
+            raise
     except NoMailboxError:
         raise  # nothing was sent, so nothing is held
     except NoResponseError:
@@ -990,6 +1043,261 @@ def cmd_input_sequence(args: argparse.Namespace, project_path: Path) -> int:
     else:
         print(f"Failed: {result.get('message', 'the sequence failed')}", file=sys.stderr)
     return EXIT_OK if passed else EXIT_FAILED
+
+
+def parse_reads(reads: list[str] | None) -> dict:
+    """`--read <node>:<property>[,<property>...]` arguments as the "capture" of a
+    snapshot: {"nodes": [{"node", "properties"}]}, or {} for none. The node ends at the
+    first colon, so a property may be indexed (`Player:position:x`)."""
+    nodes = []
+    for read in reads or []:
+        node, separator, names = read.partition(":")
+        properties = [name.strip() for name in names.split(",") if name.strip()]
+        if not separator or not properties:
+            raise UsageError(f"--read takes <node>:<property>[,<property>...], got {read!r}")
+        nodes.append({"node": node, "properties": properties})
+    return {"nodes": nodes} if nodes else {}
+
+
+def cmd_capabilities(args: argparse.Namespace, project_path: Path) -> int:
+    """Print what this game and build support; fail unless every --require name is on."""
+    required = [name.strip() for name in (args.require or "").split(",") if name.strip()]
+    result = send_command(project_path, "capabilities", {"require": required})
+
+    def show(reply: dict) -> None:
+        data = reply["data"]
+        for group in ("clocks", "features"):
+            for name, supported in data[group].items():
+                why = data["unsupported"].get(name, "")
+                print(f"{name:<22}{'yes' if supported else 'no':<5}{why}".rstrip())
+
+    return finish(result, args, show)
+
+
+def cmd_snapshot(args: argparse.Namespace, project_path: Path) -> int:
+    """Print the game as it is now: clocks, the game's own state, named node properties."""
+    result = send_command(project_path, "snapshot", {"capture": parse_reads(args.read)})
+    return finish(result, args, print_data)
+
+
+def cmd_events(args: argparse.Namespace, project_path: Path) -> int:
+    """Print the game events after a cursor."""
+    result = send_command(project_path, "events", {"after": args.after, "limit": args.limit})
+
+    def show(reply: dict) -> None:
+        data = reply["data"]
+        for event in data["events"]:
+            print(f"{event['sequence']:>6}  {event['kind']}  {json.dumps(event['data'])}")
+        print(f"Cursor: {data['cursor']} (newest {data['newest']})")
+        if data["gap"]:
+            print(
+                f"Warning: {data['dropped']} older event(s) are gone: the game keeps the "
+                f"newest only, from {data['oldest']} on",
+                file=sys.stderr,
+            )
+
+    return finish(result, args, show)
+
+
+def trace_setup(args: argparse.Namespace) -> dict:
+    """What `trace-start` sends: the --setup file, with the flags given laid over it."""
+    setup = read_json_object(Path(args.setup), "setup") if args.setup else {}
+    if args.clock:
+        setup["clock"] = args.clock
+    if args.every is not None:
+        setup["every"] = args.every
+    if args.fixture:
+        setup["fixture"] = [{"action": name} for name in args.fixture]
+    capture = parse_reads(args.read)
+    if capture:
+        setup["capture"] = capture
+    return setup
+
+
+def cmd_trace_start(args: argparse.Namespace, project_path: Path) -> int:
+    """Start recording the inputs DevTools sends, with a snapshot every few steps."""
+    result = send_command(project_path, "trace_start", trace_setup(args))
+    return finish(result, args, lambda reply: print(reply["message"]))
+
+
+def artifact_file(project_path: Path, given: str | None, default_name: str) -> Path:
+    """Where a command writes a file of its own: under the project's artifacts/ folder,
+    which git ignores and Godot does not scan. Raises UsageError for any other place:
+    a pre-approved command must not be able to write wherever its arguments say. The
+    place is where the links on the way lead, for the default name as for a given one."""
+    artifacts = (project_path / "artifacts").resolve()
+    named = project_path / given if given else artifacts / TRACE_FOLDER / default_name
+    target = named.resolve()
+    if artifacts not in target.parents:
+        if given:
+            raise UsageError(f"--output must name a file under {artifacts}, got {given}")
+        raise UsageError(
+            f"{named.parent} leads out of {artifacts}, to {target.parent}: nothing is saved there"
+        )
+    return target
+
+
+def trace_file_name() -> str:
+    """The name a saved trace gets when none is given: the UTC time, then a random tail,
+    so that two sessions that stop in the same second do not name the same file."""
+    stamp = time.strftime("%Y%m%d_%H%M%S", time.gmtime())
+    return f"trace_{stamp}_{uuid.uuid4().hex[:8]}.json"
+
+
+def write_trace(target: Path, text: str, replace: bool) -> Path:
+    """Save a trace and return its file. With `replace` the caller named the file, and
+    what is there goes. Without, the file is a new one: when `target` exists already,
+    the trace takes another default name beside it."""
+    if replace:
+        target.write_text(text, encoding="utf-8", newline="\n")
+        return target
+    while True:
+        try:
+            with target.open("x", encoding="utf-8", newline="\n") as file:
+                file.write(text)
+            return target
+        except FileExistsError:
+            target = target.with_name(trace_file_name())
+
+
+def addon_digest(project_path: Path) -> str:
+    """One SHA-256 over the DevTools scripts of the project: a trace says which addon
+    recorded it."""
+    digest = hashlib.sha256()
+    for script in sorted((project_path / "addons" / "agent_devtools").glob("*.gd")):
+        digest.update(script.name.encode("utf-8") + b"\0" + script.read_bytes())
+    return digest.hexdigest()
+
+
+def cmd_trace_stop(args: argparse.Namespace, project_path: Path) -> int:
+    """Stop the recording and save the trace under artifacts/. The game lets go of a
+    recording when it answers, so a trace that cannot be saved is printed whole to stdout
+    (with --json: the reply that holds it) before the UsageError that says why."""
+    target = artifact_file(project_path, args.output, trace_file_name())
+    result = send_command(project_path, "trace_stop")
+    trace = result.get("data")
+    if result.get("success") and isinstance(trace, dict):
+        try:
+            trace["addon_sha256"] = addon_digest(project_path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            (project_path / "artifacts" / ".gdignore").touch()
+            text = json.dumps(trace, indent=2) + "\n"
+            target = write_trace(target, text, replace=bool(args.output))
+        except OSError as error:
+            # What this process read of the reply is the one copy of the recording left.
+            print(json.dumps(result if getattr(args, "json", False) else trace, indent=2))
+            raise UsageError(
+                f"cannot save the trace to {target}: {error.strerror or error}: the "
+                "recording is stopped and the game holds it no more. The whole trace was "
+                "printed to stdout"
+            ) from error
+
+    def show(reply: dict) -> None:
+        print(f"Trace saved: {target}")
+        print(reply["message"])
+        if trace.get("truncated"):
+            print("Warning: the recording filled up; the trace is cut short", file=sys.stderr)
+        if trace.get("changed_after_last_step"):
+            print(
+                "Warning: the state changed after the last recorded step and no step followed: "
+                "a replay refuses this trace",
+                file=sys.stderr,
+            )
+        if trace.get("mid_step_inputs"):
+            print(
+                f"Warning: {trace['mid_step_inputs']} input(s) arrived in the middle of a "
+                "step: a replay cannot repeat those exactly",
+                file=sys.stderr,
+            )
+
+    return finish(result, args, show)
+
+
+def wait_for_schedule_result(project_path: Path, schedule_id: str, timeout: float) -> dict:
+    """Poll a started schedule until the game reports how it ended."""
+
+    def ask(seconds: float) -> dict:
+        asked = {"schedule_id": schedule_id}
+        return send_command(project_path, "input_schedule_status", asked, timeout=seconds)
+
+    return _wait_for_result("schedule", schedule_id, timeout, SCHEDULE_TERMINAL_STATUSES, ask)
+
+
+def cancel_schedule_after_failure(project_path: Path, schedule_id: str | None = None) -> None:
+    """End a schedule the client gave up on and release what it held; never hides the
+    failure itself. `schedule_id` names it: by now it may be over and another client's
+    may run, which the game then leaves alone. `run_schedule` always names one, the id
+    it chose before the start. Without one the game ends whichever runs."""
+    named = {"schedule_id": schedule_id} if schedule_id else None
+    _cleanup_after_failure(project_path, "input_schedule_cancel", "cancel the schedule", named)
+
+
+def run_schedule(project_path: Path, schedule: dict, timeout: float) -> dict:
+    """Start a tick schedule and wait for the game's verdict on it: the reply of the last
+    input_schedule_status, or of input_schedule when it did not start. A schedule that
+    cannot be followed to its end is cancelled, which releases what it held. Raises
+    NoResponseError when the game stops answering, RuntimeError for a reply that makes
+    no sense, UsageError when the mailbox cannot be written."""
+    # Chosen here, so the schedule has a name even when the reply to its start is lost: the
+    # cancel after that names it, and ends no schedule another client started.
+    chosen = uuid.uuid4().hex[:16]
+    try:
+        # The game answers once the fixture ran, and counts `timeout` from before it: the
+        # start may take as long as the schedule may, and never less than another command.
+        started = send_command(
+            project_path,
+            "input_schedule",
+            {**schedule, "timeout": timeout, "schedule_id": chosen},
+            timeout=max(timeout, DEFAULT_TIMEOUT_SECONDS),
+        )
+    except NoMailboxError:
+        raise  # nothing was sent, so nothing is held
+    except NoResponseError:
+        # The game may have taken the command and still be in the fixture.
+        cancel_schedule_after_failure(project_path, chosen)
+        raise
+    data = started.get("data")
+    schedule_id = data.get("schedule_id") if isinstance(data, dict) else None
+    if not started.get("success", False) or not isinstance(schedule_id, str):
+        return started
+    try:
+        # The game enforces `timeout`; the margin covers this polling.
+        return wait_for_schedule_result(project_path, schedule_id, timeout=timeout + 15.0)
+    except (NoResponseError, RuntimeError, UsageError):
+        cancel_schedule_after_failure(project_path, schedule_id)
+        raise
+
+
+def cmd_input_schedule(args: argparse.Namespace, project_path: Path) -> int:
+    """Run a tick schedule from a JSON file and wait for its result."""
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        raise UsageError("--timeout must be a positive number")
+    schedule = read_json_object(Path(args.file), "schedule")
+    schedule.pop("description", None)
+    try:
+        result = run_schedule(project_path, schedule, args.timeout)
+    except RuntimeError as error:
+        print(f"Failed: {error}", file=sys.stderr)
+        return EXIT_FAILED
+
+    def show(reply: dict) -> None:
+        outcome = reply["data"]
+        begin, end, clock = outcome["begin"], outcome["end"], outcome["clock"]
+        print(
+            f"Schedule passed: {outcome['completed_ticks']} step(s) on {clock} "
+            f"({begin[clock]} to {end[clock]}), {len(outcome['sent'])} input(s), "
+            f"{len(outcome['checkpoints'])} checkpoint(s)"
+        )
+        for checkpoint in outcome["checkpoints"]:
+            print(f"  tick {checkpoint['tick']:>5}  {checkpoint['snapshot'].get('digest', '')}")
+
+    return finish(result, args, show)
+
+
+def cmd_input_cancel(args: argparse.Namespace, project_path: Path) -> int:
+    """End the running tick schedule and release every action DevTools holds."""
+    result = send_command(project_path, "input_schedule_cancel", timeout=5.0)
+    return finish(result, args, lambda reply: print(reply["message"]))
 
 
 def add_global_options(parser: argparse.ArgumentParser, top_level: bool = False) -> None:
@@ -1070,6 +1378,24 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--category", "-c", help="only this category")
     command = add("quit", cmd_quit, "ask the game to quit")
     command.add_argument("--exit-code", type=int, default=0, help="the game's exit code")
+    read_help = "also read <node>:<property>[,<property>...]; may be repeated"
+    command = add("capabilities", cmd_capabilities, "print what this game and build support")
+    command.add_argument("--require", help="fail unless these are supported, comma-separated")
+    command = add("snapshot", cmd_snapshot, "print the clocks and the game's state")
+    command.add_argument("--read", action="append", metavar="NODE:PROPS", help=read_help)
+    command = add("events", cmd_events, "print the game events after a cursor")
+    command.add_argument("--after", type=int, default=0, help="a cursor (default 0: all kept)")
+    command.add_argument("--limit", type=int, default=256, help="at most this many (256)")
+    command = add("trace-start", cmd_trace_start, "start recording inputs and snapshots")
+    command.add_argument("--setup", help="a JSON file: clock, fixture, capture, every")
+    command.add_argument("--clock", help="active_tick (default), physics_tick or game_tick")
+    command.add_argument("--every", type=int, help="snapshot every N steps (default: none)")
+    command.add_argument(
+        "--fixture", action="append", metavar="COMMAND", help="run this command first; repeatable"
+    )
+    command.add_argument("--read", action="append", metavar="NODE:PROPS", help=read_help)
+    command = add("trace-stop", cmd_trace_stop, "stop recording and save the trace")
+    command.add_argument("--output", "-o", help="a file under artifacts/ (default: a new one)")
 
     input_parser = commands.add_parser("input", help="simulate input actions")
     add_global_options(input_parser)
@@ -1098,6 +1424,12 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument(
         "--timeout", type=float, default=60.0, help="seconds the sequence may take (default 60)"
     )
+    command = add_input("schedule", cmd_input_schedule, "run a tick schedule from a JSON file")
+    command.add_argument("file", help="schedule file: clock, fixture, events, checkpoints")
+    command.add_argument(
+        "--timeout", type=float, default=60.0, help="seconds the schedule may take (default 60)"
+    )
+    add_input("cancel", cmd_input_cancel, "end the running schedule, release what it held")
     return parser
 
 
@@ -1112,11 +1444,9 @@ def plain_output() -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    global _active_session
-
     plain_output()
     args = build_parser().parse_args(argv)
-    _active_session = args.session
+    use_session(args.session)
     try:
         return args.func(args, Path(args.project).resolve())
     except UsageError as error:

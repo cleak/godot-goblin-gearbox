@@ -80,10 +80,11 @@ class ProtocolTests(unittest.TestCase):
             self.assertTrue(tool["description"])
 
     def test_every_addon_command_is_reachable_as_a_tool(self) -> None:
-        sent = {tool.action for tool in server.TOOLS if tool.action} | {"input_sequence"}
-        polled_by_input_sequence = {"input_sequence_status"}
-        self.assertGreaterEqual(len(addon_commands()), 17)
-        self.assertEqual(addon_commands() - sent, polled_by_input_sequence)
+        waited_for = {"input_sequence", "input_schedule"}
+        sent = {tool.action for tool in server.TOOLS if tool.action} | waited_for
+        polled_by_those = {"input_sequence_status", "input_schedule_status"}
+        self.assertGreaterEqual(len(addon_commands()), 25)
+        self.assertEqual(addon_commands() - sent, polled_by_those)
         self.assertEqual(sent - addon_commands(), set())
 
     def test_malformed_calls_are_protocol_errors_and_send_nothing(self) -> None:
@@ -272,6 +273,63 @@ class ToolTests(unittest.TestCase):
                 everything = call("logs")
         self.assertEqual(json.loads(result["content"][0]["text"])["message"], "Released action: a")
         self.assertEqual(everything["content"][0]["text"].count("\n"), 2)
+
+
+def test_a_started_run_is_ended_when_the_mailbox_takes_no_status_command() -> None:
+    """The sequence or the schedule goes on in the game: the server that can no longer
+    ask about it tries to release what it holds, and the result is the error it met."""
+    refusal = devtools.UsageError("cannot write the mailbox")
+    done = {"success": True, "message": "done", "data": {}}
+    for tool, arguments, started, cleanup in (
+        ("input_sequence", {"steps": [{"type": "clear"}]}, {"sequence_id": "seq"}, "input_clear"),
+        ("input_schedule", {"events": []}, {"schedule_id": "run"}, "input_schedule_cancel"),
+    ):
+        replies = [{"success": True, "message": "started", "data": started}, refusal, done]
+        with (
+            patch.object(devtools, "send_command", side_effect=replies) as send,
+            patch.object(devtools.time, "sleep"),
+        ):
+            result = call(tool, arguments | {"timeout": 5})
+        assert result["isError"]
+        assert result["content"][0]["text"] == "cannot write the mailbox"
+        assert [sent.args[1] for sent in send.call_args_list] == [tool, f"{tool}_status", cleanup]
+
+
+def test_the_schedule_a_tool_call_lost_track_of_is_cancelled_by_its_name() -> None:
+    """Its schedule may be over by then and another client's may run: a cancel that
+    names none ended that one."""
+    refusal = devtools.UsageError("cannot write the mailbox")
+    replies = [
+        {"success": True, "message": "started", "data": {"schedule_id": "run"}},
+        refusal,
+        {"success": True, "message": "Schedule run cancelled", "data": {}},
+    ]
+    with (
+        patch.object(devtools, "send_command", side_effect=replies) as send,
+        patch.object(devtools.time, "sleep"),
+    ):
+        result = call("input_schedule", {"events": [], "timeout": 5})
+    assert result["isError"]
+    cancel = send.call_args_list[-1]
+    assert cancel.args[1:] == ("input_schedule_cancel", {"schedule_id": "run"})
+
+
+def test_input_schedule_waits_for_its_start_as_long_as_it_may_take_and_cancels_after() -> None:
+    silence = devtools.NoResponseError("no reply to 'input_schedule' after 120s")
+    cancelled = {"success": True, "message": "No schedule is running", "data": {}}
+    with patch.object(devtools, "send_command", side_effect=[silence, cancelled]) as send:
+        result = call("input_schedule", {"events": [], "timeout": 120})
+    assert result["isError"]
+    assert result["content"][0]["text"] == f"No response: {silence}"
+    sent = [made.args[1] for made in send.call_args_list]
+    assert sent == ["input_schedule", "input_schedule_cancel"]
+    start = send.call_args_list[0]
+    asked = dict(start.args[2])
+    # The client names the schedule before it asks, and cancels that one by its name.
+    chosen = asked.pop("schedule_id")
+    assert asked == {"events": [], "timeout": 120.0}
+    assert send.call_args_list[1].args[2] == {"schedule_id": chosen}
+    assert start.kwargs.get("timeout", devtools.DEFAULT_TIMEOUT_SECONDS) == 120.0
 
 
 class StdioTests(unittest.TestCase):

@@ -11,6 +11,11 @@
 # the project (spelled through a directory link to the project too). The default
 # test root is kit.json tests.root ("test"). Reports go to
 # artifacts/gdunit-reports (gitignored, hidden from Godot by artifacts/.gdignore).
+# -ReportDirectory <folder under artifacts/> puts them elsewhere and empties that
+# folder first, so what a program reads there afterwards is this run's results.xml
+# and no older one (tools/check.ps1 -Report asks for artifacts/check/gdunit). A
+# path that leaves artifacts/ through a link, or names a file, is refused: nothing
+# is deleted.
 #
 # Every test case runs, as with tools/test_shards.py: one failure does not hide
 # the next. -FailFast gives gdUnit4's own default back (it stops at the first).
@@ -24,7 +29,7 @@
 # Exit codes:
 #   0   = all tests passed
 #   1   = a test failed, a script did not load, no tests were found, the test
-#         path is wrong, or kit.json is unreadable
+#         path or -ReportDirectory is wrong, or kit.json is unreadable
 #   2   = Godot not found
 #   124 = timeout (the process tree was killed)
 #   Any other code is Godot's own (a crash, a script that called quit(n)).
@@ -35,7 +40,9 @@
 param(
     [Parameter(Position = 0)][string]$Test = "",
     [int]$TimeoutSeconds = 300,
-    [switch]$FailFast
+    [switch]$FailFast,
+    # A folder under artifacts/ for gdUnit4's reports; emptied before the run.
+    [string]$ReportDirectory = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -116,12 +123,39 @@ if (-not (Test-Path -LiteralPath $gdignore)) {
     [System.IO.File]::WriteAllText($gdignore, "")
 }
 
+$reports = "artifacts/gdunit-reports"
+if ($ReportDirectory) {
+    # Only below artifacts/: the folder is emptied, and nothing else of the project
+    # may be. A report an earlier run left there must not be read as this run's.
+    $reports = ConvertTo-KitProjectFolder $ReportDirectory
+    $ownReports = Join-Path $projectRoot $reports
+    $reportProblem = ""
+    if (-not $reports.StartsWith("artifacts/", (Get-KitPathComparison))) {
+        $reportProblem = "must be a folder under artifacts/, not '$ReportDirectory'"
+    } else {
+        # Where the path leads, not how it is spelled: a link below artifacts/ may
+        # point anywhere, another checkout included, and what is there is deleted.
+        $realArtifacts = (Resolve-KitLinkedPath $artifacts).TrimEnd('\', '/') +
+            [System.IO.Path]::DirectorySeparatorChar
+        if (-not (Resolve-KitLinkedPath $ownReports).StartsWith($realArtifacts, (Get-KitPathComparison))) {
+            $reportProblem = "must stay under artifacts/, and '$ReportDirectory' leaves it through a link"
+        } elseif (Test-Path -LiteralPath $ownReports -PathType Leaf) {
+            $reportProblem = "must be a folder, and '$ReportDirectory' is a file"
+        }
+    }
+    if ($reportProblem) {
+        Write-Host "Tests: -ReportDirectory $reportProblem." -ForegroundColor Red
+        exit 1
+    }
+    if (Test-Path -LiteralPath $ownReports) { Remove-Item -LiteralPath $ownReports -Recurse -Force }
+}
+
 # --ignoreHeadlessMode: gdUnit4 6 refuses to run headless without it.
 $gdunitArgs = @(
     "--headless",
     "-s", "res://addons/gdUnit4/bin/GdUnitCmdTool.gd",
     "--ignoreHeadlessMode",
-    "-rd", "res://artifacts/gdunit-reports",
+    "-rd", "res://$reports",
     "-a", $Test
 )
 # -c (continue): without it gdUnit4 stops at the first failing test.
