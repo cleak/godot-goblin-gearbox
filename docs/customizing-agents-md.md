@@ -44,7 +44,7 @@ same, and the tools read it the same way.
 | Fixed decisions | Choices that are costly to reverse and that an agent would otherwise decide again: renderer, physics, platforms, player count, input, frame target, what needs your yes | 1 line each | Taste that changes monthly; anything a gate enforces |
 | Layout | One row per module: path, what it holds, what it may name | 5-15 rows | Every folder; file lists |
 | Architecture | The rules that keep this codebase's shape | 1-2 lines each | A rule nobody will enforce |
-| Quality | Your bar for what the player sees and hears: how it must move, what may not ship, where each asset's source is recorded. The pages behind it: [feel.md](feel.md), [assets.md](assets.md), [critique.md](critique.md), [slop.md](slop.md) | 3-5 lines | The method itself: it is in those pages |
+| Quality | Your bar for what the player sees and hears: how it must move, what may not ship, where each asset's source is recorded. The pages behind it: [feel.md](feel.md), [assets.md](assets.md), [critique.md](critique.md), [slop.md](slop.md), [ui.md](ui.md) | 3-5 lines | The method itself: it is in those pages |
 | Git | When agents commit, push, branch; your message format | 2-4 lines | What git does anyway |
 | Done | Your extra gates: design updated, changelog, save migration | 1 line each | Steps the Kit part already has |
 
