@@ -113,10 +113,11 @@ last `verify.py run --full` so its report covers the fixes, each change takes on
   words against [What an agent writes](#what-an-agent-writes), and that the owner's string
   appears exactly as given. No reviewer.
 - Only the size or position of one Control that nothing animates: captures before and after at
-  one window size, compared by `tools/visual_diff/compare.py`, both opened and described, and
-  each `ui_*` direction into and out of every control it moved that takes focus (it, or one
-  inside it), replace the reviewer. A capture that differs from an approved baseline under
-  `<tests>/baselines/`: leave the baseline as it is and name the change in the report.
+  one window size, compared by `tools/visual_diff/compare.py`, both opened and described, and in
+  a menu the edit touches, every control that takes focus walked by each `ui_*` direction (a
+  move can reflow its neighbours), replace the reviewer. A capture that differs from an approved
+  baseline under `<tests>/baselines/`: leave the baseline as it is and name the change in the
+  report.
 - Anything else a player sees, hears or reads, or a new doc page: the steps below.
 
 1. Start a fresh, read-only subagent as the reviewer: the author's reasons would anchor it.
