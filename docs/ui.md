@@ -138,7 +138,9 @@ inside its `normal` StyleBox. A translated label: test each locale's text for it
 ```gdscript
 ## Returns true when a one-line Label's text fits inside it.
 static func text_fits(label: Label) -> bool:
-	var shown: String = label.text.to_upper() if label.uppercase else label.text
+	var shown: String = label.text
+	if label.uppercase:
+		shown = TextServerManager.get_primary_interface().string_to_upper(shown, label.language)
 	var settings: LabelSettings = label.label_settings
 	var font: Font = label.get_theme_font("font")
 	var font_size: int = label.get_theme_font_size("font_size")
