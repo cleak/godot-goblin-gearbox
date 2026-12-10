@@ -58,7 +58,7 @@ pwsh ./tools/godot.ps1 --headless --script res://tools/add_input_action.gd --use
 | Rule | In Godot | Bad | Good |
 |---|---|---|---|
 | A menu opens with focus on the control a mashed key may take safely; one that opens by itself during play takes picks only after [its settle](#a-menu-that-opens-during-play) | `grab_focus.call_deferred()` on that control | pause opens; Down does nothing | pause opens on `Resume` |
-| Every control is reached and left by the `ui_*` actions alone | Set `focus_mode` to all on each control the player uses: a plain `Control` starts at none. A slider in a vertical list is an `HSlider`: a `VSlider` keeps `ui_up` and `ui_down` | the `Sound` slider reached only by the mouse | Down from `Music` lands on `Sound`; Left and Right move it |
+| Every control is reached and left by the `ui_*` actions alone | Set `focus_mode` to all on each control the player uses: a plain `Control` starts at none. A slider keeps the two directions along its own axis, so it lies across the list: an `HSlider` in a column, a `VSlider` in a row | the `Sound` slider reached only by the mouse | Down from `Music` lands on `Sound`; Left and Right move it |
 | Focus moves to the control drawn in that direction | Godot takes the nearest control on that side. Set `focus_neighbor_*` where it guesses wrong | Right from `Buy` drops to the row below | Right from `Buy` lands on `Equip` beside it |
 | A one-row or one-column list wraps at both ends | Godot does not wrap. A column: the first item's `focus_neighbor_top` is the last item, and the last item's `focus_neighbor_bottom` the first. A row: the same with `focus_neighbor_left` and `focus_neighbor_right` | Down on `Back` stays there | Down on `Back` goes to `Music` |
 | `ui_cancel` backs out | The menu handles it in `_unhandled_input`: a submenu goes back one, pause resumes, any other menu ignores it | Esc works in Settings, not in Credits | Esc backs out of every submenu |
@@ -132,8 +132,8 @@ under its requirement's `scenarios` ([verification.md](verification.md#the-regis
 Open each capture and say where focus is, what is cut off and whether the selection still shows.
 
 A one-line `Label` fits when its text, as drawn and in the font and size it draws with, fits
-inside its `normal` StyleBox. A translated label: test it once per locale with that locale's
-longest text as its `text` and `auto_translate_mode` disabled.
+inside its `normal` StyleBox. A translated label: test each locale's text for it, set as its
+`text` with `auto_translate_mode` disabled; the longest by count is not always the widest.
 
 ```gdscript
 ## Returns true when a one-line Label's text fits inside it.

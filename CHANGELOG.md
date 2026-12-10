@@ -119,15 +119,15 @@ asks less of a small change.
 - **UI.** `docs/ui.md`, for a screen the player reads or drives. It starts from the task in one
   line and the nearest screen's theme. A menu opens on the safe choice, is reached and left by
   the `ui_*` actions alone, wraps a one-row list, and takes `ui_cancel` (a submenu goes back,
-  pause resumes); a key shared with play acts only as the `ui_*` action while it is open. A menu
-  that opens by itself during play becomes whole on the first press and picks only after a
-  settle; a retry that opens whole takes the first press. Each state that can happen is built
-  and captured: no data, empty, longest, unavailable, working, failed, done, pad lost. Checked
-  by `tap` steps and an asserted `focused_id`, gdUnit4 for keys and pads, contrast of 4.5:1;
-  what no tool checks is reported. `docs/slop.md` adds a badge on a state that never changes, an
-  icon beside every label, colour alone, text on busy art, a task constraint shown as a feature,
-  and a button labelled `OK`. `docs/critique.md`: critics walk each screen by the `ui_*` actions
-  and capture it empty and at its longest.
+  pause resumes, other menus ignore it); a key shared with play acts only as the `ui_*` action
+  while it is open. A menu that opens by itself during play becomes whole on the first press and
+  picks only after a settle; a retry that opens whole takes the first press. Each state that can
+  happen is built and captured: no data, empty, longest, unavailable, working, failed, done, pad
+  lost. Checked by `tap` steps and an asserted `focused_id`, gdUnit4 for keys and pads, contrast
+  of 4.5:1; what no tool checks is reported. `docs/slop.md` adds a badge on a state that never
+  changes, an icon beside every label, colour alone, text on busy art, a task constraint shown
+  as a feature, and a button labelled `OK`. `docs/critique.md`: critics walk each screen by the
+  `ui_*` actions and capture it empty and at its longest.
 - **Proportionate process.** The slop review has three paths: nothing a player sees, hears or
   reads, or a string the owner gave word for word (the author reads the words); one size or
   position of a Control nothing animates (captures before and after, compared by
