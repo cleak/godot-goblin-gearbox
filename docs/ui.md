@@ -60,7 +60,7 @@ pwsh ./tools/godot.ps1 --headless --script res://tools/add_input_action.gd --use
 | A menu opens with focus on the control a mashed key may take safely; one that opens by itself during play takes picks only after [its settle](#a-menu-that-opens-during-play) | `grab_focus.call_deferred()` on that control | pause opens; Down does nothing | pause opens on `Resume` |
 | Every control is reached and left by the `ui_*` actions alone | Set `focus_mode` to all on each control the player uses: a plain `Control` starts at none. A slider in a vertical list is an `HSlider`: a `VSlider` keeps `ui_up` and `ui_down` | the `Sound` slider reached only by the mouse | Down from `Music` lands on `Sound`; Left and Right move it |
 | Focus moves to the control drawn in that direction | Godot takes the nearest control on that side. Set `focus_neighbor_*` where it guesses wrong | Right from `Buy` drops to the row below | Right from `Buy` lands on `Equip` beside it |
-| A one-row or one-column list wraps at both ends | Godot does not wrap: set the first item's `focus_neighbor_top` to the last item, and the last item's `focus_neighbor_bottom` to the first | Down on `Back` stays there | Down on `Back` goes to `Music` |
+| A one-row or one-column list wraps at both ends | Godot does not wrap. A column: the first item's `focus_neighbor_top` is the last item, and the last item's `focus_neighbor_bottom` the first. A row: the same with `focus_neighbor_left` and `focus_neighbor_right` | Down on `Back` stays there | Down on `Back` goes to `Music` |
 | `ui_cancel` backs out | The menu handles it in `_unhandled_input`: a submenu goes back one, pause resumes, any other menu ignores it | Esc works in Settings, not in Credits | Esc backs out of every submenu |
 | A control that captures input says how to leave it | Rebinding treats `ui_cancel` as cancel. A `LineEdit` being edited keeps the arrows and the first Escape: its hint names the key that leaves it | Esc becomes the new key | `Press a key. Esc: cancel` |
 | Focus shows on what a press would pick | The `focus` StyleBox of each control type in the game's `Theme`. A slider has none: set its `grabber_highlight` and `grabber_area_highlight`, which hover shares. While the menu takes no pick, the mark hides; where the player keeps a place in it (a hand during the other side's turn), it turns non-accent | `StyleBoxEmpty` for focus | a ring in the accent |
@@ -131,12 +131,14 @@ under its requirement's `scenarios` ([verification.md](verification.md#the-regis
 
 Open each capture and say where focus is, what is cut off and whether the selection still shows.
 
-A one-line `Label` fits when its text, in the font and size it draws with, fits inside its
-`normal` StyleBox:
+A one-line `Label` fits when its text, as drawn and in the font and size it draws with, fits
+inside its `normal` StyleBox. A translated label: test it once per locale with that locale's
+longest text as its `text` and `auto_translate_mode` disabled.
 
 ```gdscript
 ## Returns true when a one-line Label's text fits inside it.
 static func text_fits(label: Label) -> bool:
+	var shown: String = label.text.to_upper() if label.uppercase else label.text
 	var settings: LabelSettings = label.label_settings
 	var font: Font = label.get_theme_font("font")
 	var font_size: int = label.get_theme_font_size("font_size")
@@ -145,7 +147,7 @@ static func text_fits(label: Label) -> bool:
 		if settings.font:
 			font = settings.font
 	var room: float = label.size.x - label.get_theme_stylebox("normal").get_minimum_size().x
-	return font.get_string_size(label.text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x <= room
+	return font.get_string_size(shown, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x <= room
 ```
 
 ## Checklist

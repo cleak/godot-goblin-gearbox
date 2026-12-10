@@ -7,7 +7,8 @@ Three rules for every change that moves or sounds:
 
 1. Apply the twelve principles wherever they apply: characters, props, camera, UI, effects.
 2. Add juice, in code first: springs, curves, particles and sound before hand-keyed animation.
-3. Every cue answers [the rule](slop.md#the-rule): name what it answers, or cut it.
+3. Every cue answers [the rule](slop.md#the-rule): name what it answers, or cut it as that
+   section says (a detail that sets the mood goes to the owner first).
 
 ## Limits
 

@@ -75,16 +75,16 @@ before; no new dependency. `docs/verification.md`, `docs/verification-tools.md`,
   verifier's report. Both are the owner's to confirm, as every `(default)` section is.
 - **Slop.** `docs/slop.md`: everything that moves, glows, takes a colour or says something
   answers an event, a state the player must notice now, or a choice written down for this game
-  (its fiction or reference). It gives the smells by area, each with a fix and an example.
-  Two checks stand behind it. A gate, `slop` (`tools/check_slop.py`), fails only what a script
-  can tell for certain: an emoji in a script or in text the game's data shows; filler, file
-  paths and kit words in scene text, translations and the window title; template colours.
-  The slop review does the rest: a reader (a fresh subagent where a player sees it) reads the
-  diff, the captures and the gate's output against the page, and each finding is settled by a
-  fix or by naming its answer. Exceptions to the gate: a `# slop-ok: <reason>` mark, or a
-  `path | rule | reason` line in the owner's `slop_allowlist.txt` under `tools/ci/`. The
-  `new_game.ps1` examples name the game `<Title>`: the gate fails a window title of `My Game`.
-  `.claude/settings.json` pre-approves the gate.
+  (its fiction or reference). It gives the smells by area, each with a fix and an example. Two
+  checks stand behind it. A gate, `slop` (`tools/check_slop.py`), fails only what a script can
+  tell for certain: an emoji in a script or in text the game's data shows; filler, file paths
+  and kit words in scene text, translations and the window title; template colours. The slop
+  review does the rest: the diff, the captures and the gate's output are read against the page
+  by the author, a compared capture or a fresh subagent, as its paths say, and each finding is
+  settled by a fix or by naming its answer. Exceptions to the gate: a `# slop-ok: <reason>`
+  mark, or a `path | rule | reason` line in the owner's `slop_allowlist.txt` under `tools/ci/`.
+  The `new_game.ps1` examples name the game `<Title>`: the gate fails a window title of `My
+  Game`. `.claude/settings.json` pre-approves the gate.
 - **AGENTS.md.** Quality says the rule above in five lines and names `docs/slop.md`. The Kit
   part runs the slop review before Done, after the runtime loop on a player-visible change, so
   a project with its own Project part hears of it.
@@ -118,15 +118,16 @@ asks less of a small change.
 
 - **UI.** `docs/ui.md`, for a screen the player reads or drives. It starts from the task in one
   line and the nearest screen's theme. A menu opens on the safe choice, is reached and left by
-  the `ui_*` actions alone, wraps a one-row list, and backs out on `ui_cancel`; a key shared
-  with play acts only as the `ui_*` action while it is open. A menu that opens by itself during
-  play becomes whole on the first press and picks only after a settle. Each state that can
-  happen is built and captured: no data, empty, longest, unavailable, working, failed, done, pad
-  lost. Checked by `tap` steps and an asserted `focused_id`, gdUnit4 for keys and pads, contrast
-  of 4.5:1; what no tool checks is reported. `docs/slop.md` adds a badge on a state that never
-  changes, an icon beside every label, colour alone, text on busy art, a task constraint shown
-  as a feature, and a button labelled `OK`. `docs/critique.md`: critics walk each screen by the
-  `ui_*` actions and capture it empty and at its longest.
+  the `ui_*` actions alone, wraps a one-row list, and takes `ui_cancel` (a submenu goes back,
+  pause resumes); a key shared with play acts only as the `ui_*` action while it is open. A menu
+  that opens by itself during play becomes whole on the first press and picks only after a
+  settle; a retry that opens whole takes the first press. Each state that can happen is built
+  and captured: no data, empty, longest, unavailable, working, failed, done, pad lost. Checked
+  by `tap` steps and an asserted `focused_id`, gdUnit4 for keys and pads, contrast of 4.5:1;
+  what no tool checks is reported. `docs/slop.md` adds a badge on a state that never changes, an
+  icon beside every label, colour alone, text on busy art, a task constraint shown as a feature,
+  and a button labelled `OK`. `docs/critique.md`: critics walk each screen by the `ui_*` actions
+  and capture it empty and at its longest.
 - **Proportionate process.** The slop review has three paths: nothing a player sees, hears or
   reads, or a string the owner gave word for word (the author reads the words); one size or
   position of a Control nothing animates (captures before and after, compared by
