@@ -1,7 +1,6 @@
 # Critique
 
-For judging the game, not the code: is it good, is it clear, is any of it dull. Critics that
-never edit, evidence for every finding, and rounds that check the round before.
+For judging the game, not the code: is it good, is it clear, is any of it dull.
 
 ## The bar
 
@@ -12,9 +11,8 @@ A starting bar. The owner edits it.
 - Substantive and its own. Never a generic time-waster.
 - Nothing generic: no stock words, palette, title screen or effect stack another game could
   ship unchanged: [slop.md](slop.md).
-- Feel on everything the player sees and hears, each cue answering an event (or the player's
-  input), a state the player must notice now, or a choice written down for this game (its
-  fiction or reference): [feel.md](feel.md).
+- Feel on everything the player sees and hears, each cue answering
+  [the rule](slop.md#the-rule): [feel.md](feel.md).
 - Proven: tests, and pictures someone opened. Never handed back broken.
 
 Dull is a defect like any other: it gets a finding, evidence and a fix.
@@ -39,11 +37,11 @@ The fix is a decision, a rule or something only this game has. Decoration added 
 
 | Critic | Does | Reports |
 |---|---|---|
-| Visual: an exacting art director | Captures every level or area, at its brightest and darkest, in each mode, the HUD, the title; several seeds. Measures the pictures against the reference: medians of small blocks, luma, chroma; the slop pass: what each moving or glowing thing answers (an event or the player's input, a state the player must notice now, or a choice written down for this game: its fiction or reference), every use of the accent, the questions of the slop review in [slop.md](slop.md) | A verdict against the reference and against the last round; about a dozen issues, each with the picture, the reason and a fix with numbers |
-| Play: a veteran player of the genre | Plays through the runtime loop. Tries to break it. Hunts for bugs, confusion and dull moments | Bugs with an exact repro (seed, keys, evidence); what could not be read; how it feels; what is dull, unfair or always the right choice, each with a proposal |
+| Visual: an exacting art director | Captures every level or area, at its brightest and darkest, in each mode, the HUD, the title, each screen in its empty and longest state ([ui.md](ui.md#states)); several seeds. Measures the pictures against the reference: medians of small blocks, luma, chroma; the slop pass: the questions of the review in [slop.md](slop.md#the-review) | A verdict against the reference and against the last round; about a dozen issues, each with the picture, the reason and a fix with numbers |
+| Play: a veteran player of the genre | Plays through the runtime loop. Walks every screen by the `ui_*` actions alone ([ui.md](ui.md#keys-and-a-pad)). Tries to break it. Hunts for bugs, confusion and dull moments | Bugs with an exact repro (seed, keys, evidence); what could not be read; how it feels; what is dull, unfair or always the right choice, each with a proposal |
 | Code: correctness only | Reads the seams: async, re-entrancy, restart, pause, saves. May run the tests, starts no windowed game | Findings from critical to low with file and line, a failure scenario and a fix. No style |
 
-Run them side by side. Run more than one of a kind when the game is large.
+Run more than one of a kind when the game is large.
 
 ## Is it dull?
 
@@ -54,10 +52,10 @@ Questions for the play critic. Each answer names the moment it saw.
 - Is one choice always right? Then the others are decoration.
 - Does input that ignores the screen win: one key mashed, one direction held? Try it from each
   likely start (each place a cursor rests, each spawn or checkpoint), not only the first. With
-  discrete picks, measure the rate by a headless `--script` over the game's own rules, on seeds
-  drawn at random as play draws them and kept with the script so it reruns: 10,000 tries give it
-  to within about a point, 19 times in 20. Its fix has a test that holds each start under a
-  ceiling written down for this game.
+  discrete picks, measure that win rate with a headless `--script` over the game's own rules:
+  10,000 tries on seeds drawn at random as play draws them, kept with the script so it reruns,
+  give the rate to within about a point, 19 times in 20. The fix gets a test that holds each
+  start under a ceiling written down for this game.
 - When was I last surprised? Ten minutes without is a finding.
 - Did anything hurt me that I could not have seen coming?
 - Could this moment sit unchanged in another game? What here is this game's own?
@@ -90,12 +88,11 @@ playtest by people.
 2. Start new critics side by side, each with the brief and its own role: none from the last
    round.
 3. The lead merges the reports: one list, duplicates joined, ranked, committed. The next
-   round reads it, and `artifacts/` is not kept. Accepted findings become tasks; questions
-   go to the designer.
+   round reads it. Accepted findings become tasks; questions go to the designer.
 4. The lead gives a critic of the next round the last round's findings only after its new
    findings are in, in a second message; the critic then ends with a table of them: fixed,
-   partial or regressed, each with evidence. A fix that went too far shows up here. A dull
-   finding fixed only in presentation (tweens, particles, shaders, colours, copy) is partial.
+   partial or regressed, each with evidence. A dull finding fixed only in presentation
+   (tweens, particles, shaders, colours, copy) is partial.
 
 ## Scored rounds
 
@@ -108,9 +105,8 @@ When a round must give a grade that can be compared with the last one:
   they count. A finding it refutes is dropped, with the reason.
 - Pin what is graded: the commit, and the commit it is compared with. A critic reads another
   commit with `git show <sha>:<path>`, never by switching the checkout others work in.
-- Where agents build the game, a step an agent does from written instructions is a mechanism
-  like a script: it is no finding that it is prose. A finding names how an agent that follows
-  the instructions gets a wrong result.
+- Where agents build the game, instructions agents follow are a mechanism like a script. A
+  finding shows how an agent that follows them gets a wrong result, not that they are prose.
 
 ## A brief
 

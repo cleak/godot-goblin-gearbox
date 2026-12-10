@@ -501,6 +501,7 @@ DOC_PAGES = [
     "docs/verification.md",
     "docs/verification-roles.md",
     "docs/verification-tools.md",
+    "docs/ui.md",
     "addons/agent_devtools/README.md",
     "tools/visual_diff/README.md",
 ]

@@ -75,16 +75,16 @@ before; no new dependency. `docs/verification.md`, `docs/verification-tools.md`,
   verifier's report. Both are the owner's to confirm, as every `(default)` section is.
 - **Slop.** `docs/slop.md`: everything that moves, glows, takes a colour or says something
   answers an event, a state the player must notice now, or a choice written down for this game
-  (its fiction or reference). It gives the smells by area, each with a fix and an example.
-  Two checks stand behind it. A gate, `slop` (`tools/check_slop.py`), fails only what a script
-  can tell for certain: an emoji in a script or in text the game's data shows; filler, file
-  paths and kit words in scene text, translations and the window title; template colours.
-  The slop review does the rest: a fresh, read-only subagent reads the diff, the captures and
-  the gate's output against the page, and each finding is settled by a fix or by naming its
-  answer. Exceptions to the gate: a `# slop-ok: <reason>` mark, or a `path | rule | reason`
-  line in the owner's `slop_allowlist.txt` under `tools/ci/`. The `new_game.ps1` examples name the
-  game `<Title>`: the gate fails a window title of `My Game`. `.claude/settings.json`
-  pre-approves the gate.
+  (its fiction or reference). It gives the smells by area, each with a fix and an example. Two
+  checks stand behind it. A gate, `slop` (`tools/check_slop.py`), fails only what a script can
+  tell for certain: an emoji in a script or in text the game's data shows; filler, file paths
+  and kit words in scene text, translations and the window title; template colours. The slop
+  review does the rest: the diff, the captures and the gate's output are read against the page
+  by the author, a compared capture or a fresh subagent, as its paths say, and each finding is
+  settled by a fix or by naming its answer. Exceptions to the gate: a `# slop-ok: <reason>`
+  mark, or a `path | rule | reason` line in the owner's `slop_allowlist.txt` under `tools/ci/`.
+  The `new_game.ps1` examples name the game `<Title>`: the gate fails a window title of `My
+  Game`. `.claude/settings.json` pre-approves the gate.
 - **AGENTS.md.** Quality says the rule above in five lines and names `docs/slop.md`. The Kit
   part runs the slop review before Done, after the runtime loop on a player-visible change, so
   a project with its own Project part hears of it.
@@ -94,13 +94,11 @@ before; no new dependency. `docs/verification.md`, `docs/verification-tools.md`,
   `docs/assets.md`: a look anyone could have made.
 - **Lessons from a UI-heavy game.** `docs/feel.md`: the spring sample steps in pieces of at most
   1/240 s, so one slow frame no longer throws it; pause holds every beat in flight; a view that
-  only reports a result holds it for its payoff, and one the player acts on never lags; a
-  choice that opens mid-play becomes whole on the first press and picks after a settle; nothing
+  only reports a result holds it for its payoff, and one the player acts on never lags; nothing
   that pops up or leaves covers the next read; each cue still shows with every scale at 0, and
   a scale's preview is no stronger than play; a font size taken from motion is clamped.
   `docs/slop.md`: among cues of like weight, the more frequent is quieter; no HUD loop all
-  game; one notation for each quantity; the focus mark leaves the accent while a press would do
-  nothing; a fix that moves or resizes something is captured again.
+  game; one notation for each quantity; a fix that moves or resizes something is captured again.
   `docs/critique.md`: new critics each round, the report as the critic's final message, and
   the rate at which input that ignores the screen wins. `docs/devtools.md` and
   `docs/gotchas.md`: a `quit` with no session, long sequences and `--timeout`, captures kept
@@ -114,6 +112,32 @@ before; no new dependency. `docs/verification.md`, `docs/verification-tools.md`,
   `game.gd`: lamps at night, a flagstone floor, cold iron lamps, the lit lamp the one warm
   colour, the player the one bright blue. The night around the board is the clear colour in
   its `project.godot`. The old floor and lamp colours were flatuicolors.com swatches.
+
+Screens, and process that fits the change: a page for menus and the HUD, and a review that
+asks less of a small change.
+
+- **UI.** `docs/ui.md`, for a screen the player reads or drives. It starts from the task in one
+  line and the nearest screen's theme. A menu opens on the safe choice, is reached and left by
+  the `ui_*` actions alone, wraps a one-row list, and takes `ui_cancel` (a submenu goes back,
+  pause resumes, other menus ignore it); a key shared with play acts only as the `ui_*` action
+  while it is open. A menu that opens by itself during play becomes whole on the first press and
+  picks only after a settle; a retry that opens whole takes the first press. Each state that can
+  happen is built and captured: no data, empty, longest, unavailable, working, failed, done, pad
+  lost. Checked by `tap` steps and an asserted `focused_id`, gdUnit4 for keys and pads, contrast
+  of 4.5:1; what no tool checks is reported. `docs/slop.md` adds a badge on a state that never
+  changes, an icon beside every label, colour alone, text on busy art, a task constraint shown
+  as a feature, and a button labelled `OK`. `docs/critique.md`: critics walk each screen by the
+  `ui_*` actions and capture it empty and at its longest.
+- **Proportionate process.** The slop review has three paths: nothing a player sees, hears or
+  reads, or a string the owner gave word for word (the author reads the words); one size or
+  position of a Control nothing animates (captures before and after, compared by
+  `compare.py`); and the rest (the reviewer subagent). It runs before the last
+  `verify.py run --full`. `AGENTS.md` asks for the `docs/feel.md` checklist only where
+  something moves or sounds and the `docs/ui.md` checklist for a new screen, and says to stop
+  and ask when a bug's test passes unfixed. The rules for a menu that opens by itself during
+  play moved from `docs/feel.md` to `docs/ui.md`; restated rules became links; the hardest
+  passages were rewritten. One new rule: a detail that sets the game's mood is cut only when no
+  written fiction or reference names it and the owner agrees.
 
 ## 0.2.0
 

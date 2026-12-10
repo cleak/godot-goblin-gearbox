@@ -16,7 +16,8 @@ playable shows. Write the answer here, in their words, and take the mark off the
 
 ## Fixed decisions (undecided)
 
-- Not decided: 2D or 3D, the renderer, the players, the input devices and their actions.
+- Not decided: 2D or 3D, the renderer, the players, the input devices and their actions, the
+  window sizes.
 - Ask first: C#, GDExtension, a new addon, a new autoload.
 
 ## Layout (undecided)
@@ -72,8 +73,8 @@ A starting layout. Keep it or write the one this game uses, then take the mark o
 1. Current requirements and their regression checks pass. A bug fix began with a failing test.
 2. `pwsh ./tools/check.ps1` green, no `-Changed`, no `-SkipTests`, and
    `uv run python tools/verify.py run --full` passes on this source tree.
-3. Player-visible: runtime evidence captured, each screenshot opened and described,
-   `docs/feel.md` checklist.
+3. Player-visible: runtime evidence captured, each screenshot opened and described.
+   Moves or sounds: `docs/feel.md` checklist. A new screen: `docs/ui.md` checklist.
 4. Docs the change made false are fixed, this file and the requirement map included.
 5. Report: the candidate and run id, the verdict, actual test counts, costs, unresolved
    findings, each command with its outcome, what did not run and why.
@@ -87,8 +88,8 @@ Ships with the kit; the owner updates it from there. A project rule goes in Proj
 1. New clone or worktree: `pwsh ./tools/setup.ps1`, then `pwsh ./tools/check.ps1`. Red before
    you changed anything: report it, fix it only if asked.
 2. Read nearby code and tests. Changing an enum, signal, saved field or action: find every user.
-3. Test first. Bug: write the failing test and watch it fail.
-4. Narrowest check first. Player-visible: the runtime loop. Then the `docs/slop.md` review, Done.
+3. Test first. Bug: its test fails an assertion before the fix. It passes unfixed: stop and ask.
+4. Narrowest check first. Player-visible: runtime loop. Then the review in `docs/slop.md`.
 
 ## Commands
 
@@ -148,8 +149,7 @@ uv run python tools/devtools.py quit             # always
 - Every test asserts; loops are bounded; no clock waits. A rerun never turns red into green.
 - After `add_child()`, `await node.ready` hangs (it already fired): await a frame.
 - A local named `before`, `after`, `before_test` or `after_test` shadows a hook: a type error.
-- Run tests only through `test_shards.py` or `tools/test.ps1`: gdUnit4 itself exits 0 when it
-  finds no test case. Read the executed counts, not only the failures.
+- Use only `test_shards.py` or `tools/test.ps1`: bare gdUnit4 exits 0 when no test ran. Read counts.
 - A failed string compare prints both strings interleaved: its `but was` text is not the value.
 - `Input.action_press()` sets state only, `_input()` never runs: use `Input.parse_input_event()`.
 
@@ -174,6 +174,7 @@ uv run python tools/devtools.py quit             # always
 |---|---|
 | One gate alone, flags, exit codes; `kit.json`; an input action; `@tool` code | `docs/tools.md` |
 | Driving the game: commands, sequence steps, your own command, no answer | `docs/devtools.md` |
+| A screen the player reads or drives: a menu, the HUD | `docs/ui.md` |
 | A message you do not recognise; scenes and uids; shells | `docs/gotchas.md` |
 | Linux, macOS: what differs, what was never run, stopping a game | `docs/platforms.md` |
 | A new folder or layer; what `check_architecture.py` enforces | `docs/architecture.md` |
